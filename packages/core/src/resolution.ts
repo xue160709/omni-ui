@@ -1,6 +1,7 @@
 import {
   defaultFusionWeights,
   rankInteractionCandidates,
+  resolveFusionWeights,
   type FusionRankerOptions,
   type FusionRankerResult,
 } from "./fusion"
@@ -320,7 +321,8 @@ export async function resolveInteractionTurn(input: {
 
   const modeAdjustedHypotheses = applyResolverModeHypothesisPolicy(
     hypotheses,
-    input.mode
+    input.mode,
+    input.fusion
   )
   const mergedHypotheses = mergeDuplicateHypotheses(modeAdjustedHypotheses)
   const ranked = rankInteractionCandidates(fusionContext, mergedHypotheses, input.fusion)
@@ -482,15 +484,23 @@ function mergeDuplicateHypotheses(
 
 function applyResolverModeHypothesisPolicy(
   hypotheses: SemanticIntentHypothesis[],
-  mode: ResolverMode = "rule-first"
+  mode: ResolverMode = "rule-first",
+  fusion?: FusionRankerOptions
 ): SemanticIntentHypothesis[] {
   if (mode !== "rule-first") return hypotheses
+  const weights = resolveFusionWeights(fusion)
   const modelFallbackReady = hypotheses.some(
-    (hypothesis) => hypothesis.source === "llm" && hypothesis.confidence >= 0.7
+    (hypothesis) =>
+      hypothesis.source === "llm" && hypothesis.confidence >= weights.modelFallbackMinConfidence
   )
-  return modelFallbackReady
-    ? hypotheses.filter((hypothesis) => hypothesis.source === "llm")
-    : hypotheses
+  if (!modelFallbackReady) return hypotheses
+  // 中文：模型给出可信回退时，规则假设按系数衰减而非直接丢弃，仍允许强 GUI 证据（焦点/选中/最近目标）让规则候选在 fusion 中胜出。
+  // English: Once the model gives a trustworthy fallback, rule hypotheses are damped rather than dropped, so strong GUI evidence (focus/selection/recent target) can still let a rule candidate win in fusion.
+  return hypotheses.map((hypothesis) =>
+    hypothesis.source === "llm"
+      ? hypothesis
+      : { ...hypothesis, confidence: clamp01(hypothesis.confidence * weights.ruleFallbackDampingFactor) }
+  )
 }
 
 function inferLegacyActionHint(
@@ -565,11 +575,12 @@ function shouldShortCircuitResolverGroup(
 ): boolean {
   if (!hypotheses.length) return false
   const modelResolver = inferResolverKind(resolver) === "model"
+  const weights = resolveFusionWeights(fusion)
   if (mode === "rule-first" && modelResolver) {
-    return hasReadyFusion(fusionContext, hypotheses, fusion, 0.8)
+    return hasReadyFusion(fusionContext, hypotheses, fusion, weights.ruleFirstShortCircuitMinConfidence)
   }
   if (mode === "llm-first" && !modelResolver) {
-    return hasReadyFusion(fusionContext, hypotheses, fusion, 0.7)
+    return hasReadyFusion(fusionContext, hypotheses, fusion, weights.llmFirstShortCircuitMinConfidence)
   }
   return false
 }

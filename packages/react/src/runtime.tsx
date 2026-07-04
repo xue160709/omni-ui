@@ -16,18 +16,18 @@ import {
   dispatchCommand,
   dispatchBatchCommands,
   completeInteractionTrace,
+  compactSnapshotForIntent,
   reduceFocusEvent,
   setSemanticFocus as setCoreSemanticFocus,
   deriveActiveContext,
   transitionTurn,
   mergeInteractionManifests,
   normalizeConfiguredRules,
+  ruleResolver,
   normalizePrimitiveActions,
   resolveInteractionTurn,
   validateActionRequest,
   type CommandEnvelope,
-  type CommandSource,
-  type ConfirmationGrant,
   type DispatchPhaseEvent,
   type ActionContext,
   type ActionExecutionResult,
@@ -54,17 +54,20 @@ import {
   type RegisteredActionSpec,
   type ResolverMode,
   type IntentResolver,
+  type IntentResolverV2,
   type InteractionEventInput,
   type ResolvedInteraction,
   type UnifiedFocus,
   type VoiceInput,
-} from "@omni-ui/core"
+} from "@omni-ui/core/advanced"
 import * as React from "react"
 import {
+  createDomExtractionCache,
   extractDomNodes,
   getElementState,
   hintToAliases,
   isElementVisible,
+  type DomExtractionCache,
 } from "./dom"
 import {
   executeDomPrimitiveAction,
@@ -84,7 +87,6 @@ import {
   normalizeSubmitTurnError,
   resolveDispatchProvenance,
   resolutionFromTurnDecision,
-  shouldRetryConfirmedCommandAfterIrrelevantStateDrift,
   stampResolutionProvenance,
   stripActionType,
   toInteractionSubmitResult,
@@ -96,7 +98,6 @@ import {
 import {
   freezeDecisionParams,
   legacyResolutionFromTurnBundle,
-  resolveCandidate,
   resolveClarificationAnswer,
   turnFromResolutionBundle,
 } from "./runtime-resolution"
@@ -132,7 +133,6 @@ import {
   getPartialVoiceTurnId,
   previewCandidatesFromResolution,
   resolvePartialVoicePreview,
-  resolveVoiceCandidate,
   voiceSessionKey,
 } from "./runtime-voice"
 
@@ -143,7 +143,99 @@ const emptySnapshot: InteractionSnapshot = createInteractionSnapshot({
   visibleObjects: [],
 })
 
-const RuntimeContext = React.createContext<RuntimeContextValue | null>(null)
+type RuntimeApiContextValue = Omit<RuntimeContextValue, "snapshot" | "lastResolution"> & {
+  subscribeTurns: (listener: () => void) => () => void
+}
+
+const RuntimeApiContext = React.createContext<RuntimeApiContextValue | null>(null)
+const SnapshotContext = React.createContext<InteractionSnapshot>(emptySnapshot)
+const LastResolutionContext = React.createContext<ResolvedInteraction | undefined>(undefined)
+
+type RuntimeBumpMode = "dirty" | "refresh" | "state"
+
+const stateVersionMutationAttributes = new Set([
+  "aria-checked",
+  "aria-expanded",
+  "aria-pressed",
+  "aria-selected",
+  "aria-disabled",
+  "aria-hidden",
+  "aria-valuenow",
+  "aria-valuetext",
+  "aria-readonly",
+  "aria-required",
+  "aria-invalid",
+  "aria-current",
+  "aria-activedescendant",
+  "checked",
+  "class",
+  "data-state",
+  "disabled",
+  "hidden",
+  "inert",
+  "open",
+  "readonly",
+  "required",
+  "selected",
+  "style",
+  "value",
+])
+
+function mergeRuntimeBumpMode(
+  current: RuntimeBumpMode,
+  next: RuntimeBumpMode
+): RuntimeBumpMode {
+  if (current === "state" || next === "state") return "state"
+  if (current === "refresh" || next === "refresh") return "refresh"
+  return "dirty"
+}
+
+function applyRuntimeBumpMode(
+  mode: RuntimeBumpMode,
+  handlers: {
+    bumpVersion: () => void
+    markSnapshotDirty: () => void
+    refreshSnapshot: () => void
+  }
+): void {
+  if (mode === "state") {
+    handlers.bumpVersion()
+  } else if (mode === "refresh") {
+    handlers.refreshSnapshot()
+  } else {
+    handlers.markSnapshotDirty()
+  }
+}
+
+function isStateVersionMutation(mutation: MutationRecord): boolean {
+  if (mutation.type === "childList") return true
+  if (mutation.type !== "attributes") return false
+  return mutation.attributeName
+    ? stateVersionMutationAttributes.has(mutation.attributeName)
+    : false
+}
+
+function isResolverAbortError(error: unknown): boolean {
+  return error instanceof Error && /aborted|superseded/i.test(error.message)
+}
+
+function createRuntimeIntentResolver(
+  resolver: IntentResolver,
+  options: { compactSnapshot?: boolean } = {}
+): IntentResolverV2 {
+  const adapted = adaptLegacyIntentResolver(resolver)
+  if (!options.compactSnapshot) return adapted
+
+  return {
+    id: adapted.id,
+    kind: adapted.kind,
+    resolve: (context) =>
+      adapted.resolve({
+        ...context,
+        snapshot: compactSnapshotForIntent(context.snapshot),
+      }),
+  }
+}
 
 export type MultimodalProviderProps = {
   children: React.ReactNode
@@ -185,16 +277,22 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
   const elementByObjectId = React.useRef(new Map<string, HTMLElement>())
   const snapshotRef = React.useRef<InteractionSnapshot>(emptySnapshot)
   const eventBufferRef = React.useRef(createInteractionEventBuffer())
+  const domExtractionCacheRef = React.useRef<DomExtractionCache | undefined>(undefined)
+  const dirtyDomRootsRef = React.useRef(new Set<HTMLElement>())
   const partialVoiceTurnIdsRef = React.useRef(new Map<string, string>())
   const conflictLockRef = React.useRef(new CommandConflictLock())
   const commandCounter = React.useRef(0)
   const turnCounter = React.useRef(0)
   const explicitInvalidationVersionsRef = React.useRef<number[]>([])
+  const stateVersionRef = React.useRef(0)
+  const eventSequenceRef = React.useRef(0)
+  const snapshotDirtyRef = React.useRef(true)
   const turnStoreRef = React.useRef(createInteractionTurnStore())
+  const turnListenersRef = React.useRef(new Set<() => void>())
   const turnHandlesRef = React.useRef(new Map<string, TurnRuntimeHandle>())
+  const mountedRef = React.useRef(true)
+  const feedbackTimersRef = React.useRef(new Set<number>())
   const [version, setVersion] = React.useState(0)
-  const [eventSequence, setEventSequence] = React.useState(0)
-  const [, setTurnVersion] = React.useState(0)
   const [unifiedFocus, setUnifiedFocus] = React.useState<UnifiedFocus>(() => emptySnapshot.unifiedFocus)
   const [nodes, setNodes] = React.useState(() => new Map<string, RegisteredNode>())
   const [groups, setGroups] = React.useState(() => new Map<string, RegisteredGroup>())
@@ -206,31 +304,88 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
   const lastResolutionRef = React.useRef<ResolvedInteraction | undefined>(undefined)
 
   const bumpVersion = React.useCallback((reason?: string) => {
+    stateVersionRef.current += 1
+    snapshotDirtyRef.current = true
+    const nextStateVersion = stateVersionRef.current
+    if (reason) {
+      explicitInvalidationVersionsRef.current = [
+        ...explicitInvalidationVersionsRef.current,
+        nextStateVersion,
+      ].slice(-20)
+    }
+    setVersion((current) => current + 1)
+  }, [])
+  const refreshSnapshot = React.useCallback(() => {
+    snapshotDirtyRef.current = true
     setVersion((current) => {
-      const next = current + 1
-      if (reason) {
-        explicitInvalidationVersionsRef.current = [
-          ...explicitInvalidationVersionsRef.current,
-          next,
-        ].slice(-20)
-      }
-      return next
+      return current + 1
     })
+  }, [])
+  const markSnapshotDirty = React.useCallback(() => {
+    stateVersionRef.current += 1
+    snapshotDirtyRef.current = true
   }, [])
   const invalidateSnapshot = React.useCallback(
     (reason = "manual invalidation") => bumpVersion(reason),
     [bumpVersion]
   )
+  React.useEffect(() => {
+    // 中文：StrictMode 开发模式会在初次挂载时执行 mount → cleanup → mount，
+    // 若不在 setup 阶段复位，cleanup 写入的 false 会永久卡死后续所有异步分支。
+    // English: StrictMode dev runs mount → cleanup → mount once on initial mount;
+    // without resetting here, the false written by cleanup would permanently block every async path.
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      turnHandlesRef.current.forEach((handle) => {
+        handle.previewAbort?.abort()
+        handle.resolverAbort?.abort()
+        handle.dispatchAbort?.abort()
+      })
+      turnHandlesRef.current.clear()
+      partialVoiceTurnIdsRef.current.clear()
+      feedbackTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+      feedbackTimersRef.current.clear()
+      turnListenersRef.current.clear()
+    }
+  }, [])
+
+  const subscribeTurns = React.useCallback((listener: () => void) => {
+    turnListenersRef.current.add(listener)
+    return () => {
+      turnListenersRef.current.delete(listener)
+    }
+  }, [])
+
+  const notifyTurns = React.useCallback(() => {
+    turnListenersRef.current.forEach((listener) => listener())
+  }, [])
+
+  const pruneTurnRuntimeState = React.useCallback(() => {
+    const retainedTurnIds = new Set(turnStoreRef.current.list().map((turn) => turn.id))
+    turnHandlesRef.current.forEach((handle, turnId) => {
+      if (retainedTurnIds.has(turnId)) return
+      handle.previewAbort?.abort()
+      handle.resolverAbort?.abort()
+      handle.dispatchAbort?.abort()
+      turnHandlesRef.current.delete(turnId)
+    })
+    partialVoiceTurnIdsRef.current.forEach((turnId, sessionKey) => {
+      if (!retainedTurnIds.has(turnId)) partialVoiceTurnIdsRef.current.delete(sessionKey)
+    })
+  }, [])
+
   const publishTurn = React.useCallback(
     (turn: InteractionTurn, options: { active?: boolean } = {}) => {
       turnStoreRef.current.create(turn, options)
       if (options.active === false || isTerminalTurnStatus(turn.status)) {
         turnStoreRef.current.clearActive(turn.id)
       }
-      setTurnVersion((current) => current + 1)
+      pruneTurnRuntimeState()
+      notifyTurns()
       onTurnChange?.(turn)
     },
-    [onTurnChange]
+    [notifyTurns, onTurnChange, pruneTurnRuntimeState]
   )
   const getActiveTurn = React.useCallback(
     () => turnStoreRef.current.getActive(),
@@ -246,7 +401,8 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         snapshotId: event.snapshotId ?? snapshot.snapshotId,
         baseStateVersion: event.baseStateVersion ?? snapshot.stateVersion,
       })
-      setEventSequence(eventBufferRef.current.sequence)
+      eventSequenceRef.current = eventBufferRef.current.sequence
+      snapshotDirtyRef.current = true
       const latest = eventBufferRef.current.recent(1)[0]
       if (latest) {
         onInteractionEvent?.(latest)
@@ -301,18 +457,32 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     if (!root) return
 
     let queuedRuntimeBump = false
-    const scheduleRuntimeBump = () => {
+    let queuedRuntimeBumpMode: RuntimeBumpMode = "dirty"
+    const scheduleRuntimeBump = (mode: RuntimeBumpMode = "state") => {
+      queuedRuntimeBumpMode = mergeRuntimeBumpMode(queuedRuntimeBumpMode, mode)
       if (queuedRuntimeBump) return
       queuedRuntimeBump = true
       const view = root.ownerDocument.defaultView
       if (!view) {
         queuedRuntimeBump = false
-        bumpVersion()
+        const nextMode = queuedRuntimeBumpMode
+        queuedRuntimeBumpMode = "dirty"
+        applyRuntimeBumpMode(nextMode, {
+          bumpVersion,
+          markSnapshotDirty,
+          refreshSnapshot,
+        })
         return
       }
       const run = () => {
         queuedRuntimeBump = false
-        bumpVersion()
+        const nextMode = queuedRuntimeBumpMode
+        queuedRuntimeBumpMode = "dirty"
+        applyRuntimeBumpMode(nextMode, {
+          bumpVersion,
+          markSnapshotDirty,
+          refreshSnapshot,
+        })
       }
       if (typeof view.queueMicrotask === "function") {
         view.queueMicrotask(run)
@@ -321,10 +491,23 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       }
     }
 
-    // 中文：DOM 变化和表单事件都会推动 stateVersion 递增，确保执行前能发现快照过期。
-    // English: DOM mutations and form events bump stateVersion so dispatch can detect stale snapshots before executing.
+    // 中文：结构/语义 DOM 变化会通知 React；表单输入只标记快照 dirty，执行前由 getSnapshot 惰性补建。
+    // English: Structural/semantic DOM changes notify React; form input only marks snapshots dirty for lazy rebuild before execution.
     const observer = new MutationObserver((mutations) => {
-      if (mutations.some(shouldObserveMutation)) scheduleRuntimeBump()
+      const relevantMutations = mutations.filter(shouldObserveMutation)
+      if (relevantMutations.length === 0) return
+      relevantMutations.forEach((mutation) => {
+        if (mutation.target instanceof HTMLElement) {
+          dirtyDomRootsRef.current.add(mutation.target)
+        }
+        mutation.addedNodes.forEach((node) => {
+          if (node instanceof HTMLElement) dirtyDomRootsRef.current.add(node)
+        })
+        mutation.removedNodes.forEach((node) => {
+          if (node instanceof HTMLElement) dirtyDomRootsRef.current.add(node)
+        })
+      })
+      scheduleRuntimeBump(relevantMutations.some(isStateVersionMutation) ? "state" : "refresh")
     })
     observer.observe(root, {
       childList: true,
@@ -354,10 +537,14 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         "required",
         "inert",
         "role",
+        "style",
         "tabindex",
         "open",
+        "class",
         "data-state",
+        "data-mm-ignore",
         "data-mm-label",
+        "data-mm-node-id",
         "data-mm-role",
       ],
     })
@@ -389,7 +576,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           : undefined,
       })
       if (event.type === "input" || event.type === "change") {
-        scheduleRuntimeBump()
+        scheduleRuntimeBump("dirty")
       }
     }
 
@@ -419,7 +606,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       root.removeEventListener("input", handleRuntimeEvent)
       root.removeEventListener("change", handleRuntimeEvent)
     }
-  }, [bumpVersion, recordEvent])
+  }, [bumpVersion, markSnapshotDirty, recordEvent, refreshSnapshot])
 
   const actionSpecs = React.useMemo(() => {
     // 中文：namespace 只用于组织和 manifest 元数据，真正执行时仍以 action id 查找 spec。
@@ -472,8 +659,24 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       : undefined
     return configuredResolver ? [configuredResolver] : undefined
   }, [configuredRuleSignature, config?.rules, localRules])
+  const ruleRuntimeResolvers = React.useMemo<IntentResolverV2[]>(
+    () => [
+      ...(localResolvers ?? []).map((resolver) => createRuntimeIntentResolver(resolver)),
+      createRuntimeIntentResolver(ruleResolver),
+    ],
+    [localResolvers]
+  )
+  const runtimeResolvers = React.useMemo<IntentResolverV2[]>(
+    () => [
+      ...ruleRuntimeResolvers,
+      ...(resolvers ?? []).map((resolver) =>
+        createRuntimeIntentResolver(resolver, { compactSnapshot: true })
+      ),
+    ],
+    [resolvers, ruleRuntimeResolvers]
+  )
 
-  const snapshot = React.useMemo(() => {
+  const buildSnapshot = React.useCallback(() => {
     const elementMap = new Map<string, HTMLElement>()
     const root = rootRef.current
     const rawObjects: InteractionObject[] = []
@@ -503,10 +706,19 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     if (root) {
       // 中文：未显式注册的可交互 DOM 会自动进入 snapshot，降低接入成本。
       // English: Unregistered interactive DOM is auto-discovered into the snapshot to reduce integration cost.
-      extractDomNodes(root).forEach(({ object, element }) => {
+      let cache = domExtractionCacheRef.current
+      if (!cache || cache.root !== root) {
+        cache = createDomExtractionCache(root)
+        domExtractionCacheRef.current = cache
+      }
+      extractDomNodes(root, {
+        cache,
+        dirtyRoots: dirtyDomRootsRef.current,
+      }).forEach(({ object, element }) => {
         elementMap.set(object.id, element)
         rawObjects.push(object)
       })
+      dirtyDomRootsRef.current.clear()
     }
 
     const virtualObjects = Array.from(objects.values()).map((object) => ({
@@ -569,14 +781,14 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       activeContext: deriveActiveContext(contextStack),
     }
     const builtSnapshot = createInteractionSnapshot({
-      stateVersion: version,
+      stateVersion: stateVersionRef.current,
       manifest: effectiveManifest,
       page: pageObject,
       contextStack,
       visibleObjects: [...virtualObjects, ...groupObjects, ...rawObjects],
       unifiedFocus: snapshotFocus,
       focusRevision: snapshotFocus.revision,
-      eventSequence,
+      eventSequence: eventSequenceRef.current,
       recentEvents: eventBufferRef.current.list(),
       focus: focusedNode
         ? {
@@ -594,10 +806,16 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
 
     elementByObjectId.current = elementMap
     snapshotRef.current = builtSnapshot
+    snapshotDirtyRef.current = false
     return builtSnapshot
-  }, [actionSpecs, device, effectiveManifest, eventSequence, groups, language, nodes, objects, page, unifiedFocus, version])
+  }, [actionSpecs, device, effectiveManifest, groups, language, nodes, objects, page, unifiedFocus])
+
+  const buildSnapshotRef = React.useRef(buildSnapshot)
+  buildSnapshotRef.current = buildSnapshot
+  const snapshot = React.useMemo(() => buildSnapshot(), [buildSnapshot, version])
 
   const applyFeedback = React.useCallback((targetId: string, phase: string) => {
+    if (!mountedRef.current) return
     // 中文：反馈通过 data-mm-feedback 暂态属性驱动 CSS，不要求宿主应用维护额外状态。
     // English: Feedback uses a transient data-mm-feedback attribute so host apps do not need extra state.
     const element = elementByObjectId.current.get(targetId)
@@ -607,14 +825,20 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     if (!view) return
 
     element.dataset.mmFeedback = phase
-    view.setTimeout(() => {
+    const timer = view.setTimeout(() => {
+      feedbackTimersRef.current.delete(timer)
+      if (!mountedRef.current) return
       if (element.dataset.mmFeedback === phase) {
         delete element.dataset.mmFeedback
       }
     }, phase === "voice-target" ? 380 : 520)
+    feedbackTimersRef.current.add(timer)
   }, [])
 
-  const getSnapshot = React.useCallback(() => snapshotRef.current, [])
+  const getSnapshot = React.useCallback(() => {
+    if (!snapshotDirtyRef.current) return snapshotRef.current
+    return buildSnapshotRef.current()
+  }, [])
 
   const getOrCreateTurnHandle = React.useCallback((turnId: string) => {
     const existing = turnHandlesRef.current.get(turnId)
@@ -691,6 +915,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       allowAbortedSignal?: boolean
       signal?: AbortSignal
     }) => {
+      if (!mountedRef.current) return false
       const turn = turnStoreRef.current.get(input.turnId)
       if (!turn || isTerminalTurnStatus(turn.status)) return false
       if (
@@ -727,33 +952,11 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       snapshot: InteractionSnapshot
       signal: AbortSignal
     }) => {
-      const legacyResolver: IntentResolver = {
-        id: "react-runtime-legacy",
-        resolve: (context) => {
-          if (context.voiceInput) {
-            return resolveVoiceCandidate(context.voiceInput, context.snapshot, {
-              localResolvers,
-              resolvers,
-              resolverMode,
-              signal: context.signal,
-              turnId: context.turnId,
-            })
-          }
-
-          return resolveCandidate(context.utterance, context.snapshot, {
-            localResolvers,
-            resolvers,
-            resolverMode,
-            signal: context.signal,
-            turnId: context.turnId,
-          })
-        },
-      }
       const bundle = await resolveInteractionTurn({
         turn: input.turn,
         snapshot: input.snapshot,
         contextEpoch: input.snapshot.contextEpoch,
-        resolvers: [adaptLegacyIntentResolver(legacyResolver)],
+        resolvers: runtimeResolvers,
         mode: resolverMode,
         signal: input.signal,
       })
@@ -763,14 +966,14 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         bundle,
       }
     },
-    [localResolvers, resolverMode, resolvers]
+    [resolverMode, runtimeResolvers]
   )
 
   const resolveText = React.useCallback(
     async (text: string): Promise<InteractionResolutionResult> => {
       // 中文：解析总是基于提交瞬间的 snapshot，并记录 lastResolution 方便调试或 UI 展示。
       // English: Resolution uses the snapshot at submit time and stores lastResolution for debugging or UI display.
-      const currentSnapshot = snapshotRef.current
+      const currentSnapshot = getSnapshot()
       const activeTurn = turnStoreRef.current.getActive()
       const clarificationResolution = resolveClarificationAnswer(
         text,
@@ -827,11 +1030,31 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       const resolverHandle = startTurnResolver(turnId, {
         abortOtherResolvers: true,
       })
-      const { turn: bundledTurn, bundle } = await resolveRuntimeTurn({
-        turn: resolvingTurn,
-        snapshot: currentSnapshot,
-        signal: resolverHandle.abortController.signal,
-      })
+      let bundled
+      try {
+        bundled = await resolveRuntimeTurn({
+          turn: resolvingTurn,
+          snapshot: currentSnapshot,
+          signal: resolverHandle.abortController.signal,
+        })
+      } catch (error) {
+        if (
+          resolverHandle.abortController.signal.aborted ||
+          isResolverAbortError(error)
+        ) {
+          return {
+            snapshot: currentSnapshot,
+            resolution: {
+              status: "unsupported",
+              utterance: text,
+              confidence: 0,
+              reason: "解析请求已被新的输入取代",
+            },
+          }
+        }
+        throw error
+      }
+      const { turn: bundledTurn, bundle } = bundled
       if (
         !canApplyTurnAsyncResult({
           turnId,
@@ -870,14 +1093,12 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     },
     [
       canApplyTurnAsyncResult,
-      localResolvers,
       onClarification,
       onResolution,
       onTrace,
       publishTurn,
+      getSnapshot,
       resolveRuntimeTurn,
-      resolverMode,
-      resolvers,
       startTurnResolver,
     ]
   )
@@ -892,7 +1113,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         timestamp: input.receivedAt,
       })
 
-      const currentSnapshot = snapshotRef.current
+      const currentSnapshot = getSnapshot()
       if (input.kind === "final") {
         const activeTurn = turnStoreRef.current.getActive()
         const clarificationResolution = resolveClarificationAnswer(
@@ -990,11 +1211,21 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         )
         publishTurn(listeningTurn, { active: false })
         const previewHandle = startTurnPreview(turnId)
-        const preview = await resolvePartialVoicePreview(input, currentSnapshot, {
-          localResolvers,
-          signal: previewHandle.abortController.signal,
-          turnId,
-        })
+        let preview: ResolvedInteraction
+        try {
+          preview = await resolvePartialVoicePreview(input, listeningTurn, currentSnapshot, {
+            resolvers: ruleRuntimeResolvers,
+            signal: previewHandle.abortController.signal,
+          })
+        } catch (error) {
+          if (
+            previewHandle.abortController.signal.aborted ||
+            isResolverAbortError(error)
+          ) {
+            return turnStoreRef.current.get(turnId) ?? listeningTurn
+          }
+          throw error
+        }
         if (
           !canApplyTurnAsyncResult({
             turnId,
@@ -1038,11 +1269,23 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         abortOtherResolvers: true,
       })
 
-      const { turn: bundledTurn, bundle } = await resolveRuntimeTurn({
-        turn: resolvingTurn,
-        snapshot: currentSnapshot,
-        signal: resolverHandle.abortController.signal,
-      })
+      let bundled
+      try {
+        bundled = await resolveRuntimeTurn({
+          turn: resolvingTurn,
+          snapshot: currentSnapshot,
+          signal: resolverHandle.abortController.signal,
+        })
+      } catch (error) {
+        if (
+          resolverHandle.abortController.signal.aborted ||
+          isResolverAbortError(error)
+        ) {
+          return turnStoreRef.current.get(turnId) ?? resolvingTurn
+        }
+        throw error
+      }
+      const { turn: bundledTurn, bundle } = bundled
 
       if (
         !canApplyTurnAsyncResult({
@@ -1067,7 +1310,6 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       return resolvedTurn
     },
     [
-      localResolvers,
       onClarification,
       onResolution,
       onTrace,
@@ -1075,9 +1317,9 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       canApplyTurnAsyncResult,
       publishTurn,
       recordEvent,
+      getSnapshot,
       resolveRuntimeTurn,
-      resolverMode,
-      resolvers,
+      ruleRuntimeResolvers,
       startTurnPreview,
       startTurnResolver,
     ]
@@ -1182,11 +1424,15 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
             status: result.status,
           })
         )
-      } catch {
-        // Keep dispatch results available to callers even if a legacy turn state cannot transition.
+      } catch (error) {
+        onRegistryError?.(
+          error instanceof Error
+            ? error
+            : new Error("Dispatch result could not be mirrored to the interaction turn.")
+        )
       }
     },
-    [onTrace, publishTurn, recordDispatchLifecycle]
+    [onRegistryError, onTrace, publishTurn, recordDispatchLifecycle]
   )
 
   const publishPendingConfirmationTurn = React.useCallback(
@@ -1266,11 +1512,15 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           }
         }
         if (next !== turn) publishTurn(next)
-      } catch {
-        // Phase events are best-effort mirrors of dispatcher state; final result remains authoritative.
+      } catch (error) {
+        onRegistryError?.(
+          error instanceof Error
+            ? error
+            : new Error("Dispatch phase could not be mirrored to the interaction turn.")
+        )
       }
     },
-    [publishTurn, recordDispatchLifecycle]
+    [onRegistryError, publishTurn, recordDispatchLifecycle]
   )
 
   const ensureTurnForResolution = React.useCallback(
@@ -1325,7 +1575,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     ): Promise<InteractionSubmitResult> => {
       // 中文：dispatch 只执行已解析结果；目标、动作或 stateVersion 不满足校验时会返回错误。
       // English: Dispatch executes resolved results only; invalid target, action, or stateVersion returns an error.
-      const currentSnapshot = snapshotRef.current
+      const currentSnapshot = getSnapshot()
       const baseResult = {
         snapshot: currentSnapshot,
         resolution,
@@ -1357,14 +1607,18 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
 
         // 中文：旧 payload 映射先保留，随后把结果放入 CommandEnvelope 交给 core Dispatcher。
         // English: Legacy payload mapping stays as a wrapper, then enters the core Dispatcher as a CommandEnvelope.
-        const legacyValidation = validateActionRequest(currentSnapshot, {
-          actionId: resolution.actionId,
-          targetId: resolution.targetId,
-          baseStateVersion: provenance.anchor.stateVersion,
-          confirmedActionId: resolution.actionId,
-          candidate: resolution,
-          utterance: resolution.utterance,
-        })
+        const legacyValidation = validateActionRequest(
+          currentSnapshot,
+          {
+            actionId: resolution.actionId,
+            targetId: resolution.targetId,
+            baseStateVersion: provenance.anchor.stateVersion,
+            confirmedActionId: resolution.actionId,
+            candidate: resolution,
+            utterance: resolution.utterance,
+          },
+          { skipStateVersionCheck: true }
+        )
 
         if (!legacyValidation.ok) {
           applyFeedback(resolution.targetId, "error")
@@ -1607,7 +1861,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       resolutions: ResolvedInteraction[],
       options: InteractionSubmitOptions = {}
     ): Promise<{ batch: BatchDispatchResult; results: InteractionSubmitResult[] }> => {
-      const currentSnapshot = snapshotRef.current
+      const currentSnapshot = getSnapshot()
       const entries: Array<{
         resolution: ResolvedInteraction
         command: CommandEnvelope
@@ -1728,6 +1982,27 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         mode: options.batchMode ?? "best_effort",
         commands,
       })
+      const dispatchHandles = new Map<
+        string,
+        ReturnType<typeof startTurnDispatch>
+      >()
+      for (const command of commands) {
+        if (!dispatchHandles.has(command.turnId)) {
+          dispatchHandles.set(command.turnId, startTurnDispatch(command.turnId))
+        }
+      }
+      const canApplyBatchDispatch = (turnId: string, allowAbortedSignal = false) => {
+        const handle = dispatchHandles.get(turnId)
+        if (!handle) return false
+        return canApplyTurnAsyncResult({
+          turnId,
+          kind: "dispatch",
+          generation: handle.generation,
+          allowAbortedSignal,
+          signal: handle.abortController.signal,
+        })
+      }
+      const batchHandle = dispatchHandles.get(batch.turnId)
       const dispatchSnapshot = options.forceConfirmation
         ? commands.reduce(
             (nextSnapshot, command) =>
@@ -1741,6 +2016,12 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         transaction: options.batchTransaction,
         getSnapshot,
         conflictLock: conflictLockRef.current,
+        signal: batchHandle?.abortController.signal,
+        onPhase: (phase) => {
+          if (canApplyBatchDispatch(batch.turnId, true)) {
+            publishDispatchPhaseTurn(batch.turnId, phase)
+          }
+        },
         executePrimitive: (primitiveCommand): ActionExecutionResult => {
           const element = elementByObjectId.current.get(primitiveCommand.targetId)
           if (!element) {
@@ -1763,6 +2044,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
               batchResult.items.some((item) => item.commandId === entry.command.commandId)
             )
           : entries
+      let appliedSuccessfulResult = false
       const results = entriesWithReturnedItems.map((entry) => {
         const dispatchResult =
           batchResult.items.find((item) => item.commandId === entry.command.commandId) ??
@@ -1780,9 +2062,15 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
               message: "Batch dispatcher did not return an item result.",
             },
           } satisfies DispatchResult)
-        publishDispatchResultTurn(entry.command.turnId, dispatchResult, entry.command)
-        if (dispatchResult.ok) applyFeedback(entry.command.targetId, "success")
-        else applyFeedback(entry.command.targetId, "error")
+        if (canApplyBatchDispatch(entry.command.turnId)) {
+          publishDispatchResultTurn(entry.command.turnId, dispatchResult, entry.command)
+          if (dispatchResult.ok) {
+            appliedSuccessfulResult = true
+            applyFeedback(entry.command.targetId, "success")
+          } else {
+            applyFeedback(entry.command.targetId, "error")
+          }
+        }
         return toInteractionSubmitResult({
           baseResult: {
             snapshot: currentSnapshot,
@@ -1795,14 +2083,23 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         })
       })
 
-      if (results.some((result) => result.ok)) bumpVersion()
+      if (appliedSuccessfulResult) bumpVersion()
 
       return {
         batch: batchResult,
         results,
       }
     },
-    [applyFeedback, bumpVersion, ensureTurnForResolution, getSnapshot, publishDispatchResultTurn]
+    [
+      applyFeedback,
+      bumpVersion,
+      canApplyTurnAsyncResult,
+      ensureTurnForResolution,
+      getSnapshot,
+      publishDispatchPhaseTurn,
+      publishDispatchResultTurn,
+      startTurnDispatch,
+    ]
   )
 
   const confirmTurn = React.useCallback(
@@ -1823,7 +2120,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         }
       }
 
-      const currentSnapshot = snapshotRef.current
+      const currentSnapshot = getSnapshot()
       const confirmation = createConfirmationGrant(command, {
         confirmedBy: "text",
       })
@@ -1927,7 +2224,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         decision: NonNullable<InteractionTurn["decision"]>
       }
 
-      const currentSnapshot = snapshotRef.current
+      const currentSnapshot = getSnapshot()
       const command = buildCommandFromTurnDecision({
         commandId: `command_${++commandCounter.current}`,
         turn: submittableTurn,
@@ -2262,10 +2559,8 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     [bumpVersion, onRegistryError]
   )
 
-  const value = React.useMemo<RuntimeContextValue>(
+  const apiValue = React.useMemo<RuntimeApiContextValue>(
     () => ({
-      snapshot,
-      lastResolution,
       getSnapshot,
       getActiveTurn,
       getTurn,
@@ -2288,6 +2583,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       registerManifest,
       registerPage,
       registerActions,
+      subscribeTurns,
     }),
     [
       dispatchResolution,
@@ -2301,7 +2597,6 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       trySubmitTurn,
       confirmTurn,
       cancelTurn,
-      lastResolution,
       registerActions,
       registerGroup,
       registerNode,
@@ -2309,29 +2604,68 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       registerManifest,
       registerPage,
       resolveText,
-      snapshot,
       submitUtterance,
       recordEvent,
       setSemanticFocus,
       invalidateSnapshot,
+      subscribeTurns,
     ]
   )
 
   return (
-    <RuntimeContext.Provider value={value}>
-      <div ref={rootRef} data-mm-root="">
-        {children}
-      </div>
-    </RuntimeContext.Provider>
+    <RuntimeApiContext.Provider value={apiValue}>
+      <SnapshotContext.Provider value={snapshot}>
+        <LastResolutionContext.Provider value={lastResolution}>
+          <div ref={rootRef} data-mm-root="">
+            {children}
+          </div>
+        </LastResolutionContext.Provider>
+      </SnapshotContext.Provider>
+    </RuntimeApiContext.Provider>
   )
 }
 
-export function useMultimodalRuntime(): RuntimeContextValue {
-  const context = React.useContext(RuntimeContext)
+function useRuntimeApi(): RuntimeApiContextValue {
+  const context = React.useContext(RuntimeApiContext)
   if (!context) {
     throw new Error("Multimodal hooks must be used inside <MultimodalProvider>.")
   }
   return context
+}
+
+export function useMultimodalRuntime(): RuntimeContextValue {
+  const api = useRuntimeApi()
+  const snapshot = useInteractionSnapshot()
+  const lastResolution = useLastResolution()
+  return React.useMemo(
+    () => ({
+      snapshot,
+      lastResolution,
+      getSnapshot: api.getSnapshot,
+      getActiveTurn: api.getActiveTurn,
+      getTurn: api.getTurn,
+      resolveVoice: api.resolveVoice,
+      submitVoice: api.submitVoice,
+      submitTurn: api.submitTurn,
+      trySubmitTurn: api.trySubmitTurn,
+      confirmTurn: api.confirmTurn,
+      cancelTurn: api.cancelTurn,
+      resolveText: api.resolveText,
+      dispatchResolution: api.dispatchResolution,
+      dispatchBatchResolutions: api.dispatchBatchResolutions,
+      submitUtterance: api.submitUtterance,
+      recordEvent: api.recordEvent,
+      setSemanticFocus: api.setSemanticFocus,
+      invalidateSnapshot: api.invalidateSnapshot,
+      registerNode: api.registerNode,
+      registerGroup: api.registerGroup,
+      registerObject: api.registerObject,
+      registerManifest: api.registerManifest,
+      registerPage: api.registerPage,
+      registerActions: api.registerActions,
+    }),
+    [api, lastResolution, snapshot]
+  )
 }
 
 export type UseInteractionNodeOptions = {
@@ -2347,7 +2681,7 @@ export type UseInteractionNodeOptions = {
 export function useInteractionNode<TElement extends HTMLElement>(
   options: UseInteractionNodeOptions
 ): React.RefCallback<TElement> {
-  const { registerNode } = useMultimodalRuntime()
+  const { registerNode } = useRuntimeApi()
   const generatedId = React.useId().replace(/:/g, "")
   const id = options.id ?? `node.${generatedId}`
   const ownerIdRef = React.useRef(createRuntimeOwnerId("node"))
@@ -2400,7 +2734,7 @@ export type MultimodalPageProps = React.HTMLAttributes<HTMLDivElement> & {
 }
 
 export function MultimodalPage({ id, title, route, state, children, ...props }: MultimodalPageProps) {
-  const { registerPage } = useMultimodalRuntime()
+  const { registerPage } = useRuntimeApi()
   const ownerIdRef = React.useRef(createRuntimeOwnerId("page"))
   const pageSignature = stableStringify({ id, title, route, state })
 
@@ -2437,7 +2771,7 @@ export function MultimodalGroup({
   children,
   ...props
 }: MultimodalGroupProps) {
-  const { registerGroup } = useMultimodalRuntime()
+  const { registerGroup } = useRuntimeApi()
   const ownerIdRef = React.useRef(createRuntimeOwnerId("group"))
   const [element, setElement] = React.useState<HTMLDivElement | null>(null)
   const groupSignature = stableStringify({ id, role, label, aliases, entity, state, indexBy })
@@ -2472,7 +2806,7 @@ export function MultimodalGroup({
 }
 
 export function useInteractionObject(object: InteractionObject): void {
-  const { registerObject } = useMultimodalRuntime()
+  const { registerObject } = useRuntimeApi()
   const ownerIdRef = React.useRef(createRuntimeOwnerId("object"))
   const objectSignature = stableStringify(object)
 
@@ -2483,7 +2817,7 @@ export function useInteractionObject(object: InteractionObject): void {
 }
 
 export function useInteractionObjects(objects: InteractionObject[]): void {
-  const { registerObject } = useMultimodalRuntime()
+  const { registerObject } = useRuntimeApi()
   const ownerIdRef = React.useRef(createRuntimeOwnerId("objects"))
   const objectsSignature = stableStringify(objects)
 
@@ -2501,7 +2835,7 @@ export function useInteractionManifest(
   manifest: AppInteractionManifest,
   id = "app"
 ): void {
-  const { registerManifest } = useMultimodalRuntime()
+  const { registerManifest } = useRuntimeApi()
   const manifestSignature = stableStringify(manifest)
 
   React.useEffect(
@@ -2519,7 +2853,7 @@ export type UseInteractionActionsOptions<TAction extends ActionPayload = ActionP
 export function useInteractionActions<TAction extends ActionPayload = ActionPayload>(
   options: UseInteractionActionsOptions<TAction>
 ): void {
-  const { registerActions } = useMultimodalRuntime()
+  const { registerActions } = useRuntimeApi()
   const ownerIdRef = React.useRef(createRuntimeOwnerId("actions"))
   const executeRef = React.useRef(options.execute)
   executeRef.current = options.execute
@@ -2650,89 +2984,57 @@ export function useInteractionHint(hint: InteractionHint): Record<string, string
 }
 
 export function useInteractionSnapshot(): InteractionSnapshot {
-  return useMultimodalRuntime().snapshot
+  useRuntimeApi()
+  return React.useContext(SnapshotContext)
 }
 
 export function useLastResolution(): ResolvedInteraction | undefined {
-  return useMultimodalRuntime().lastResolution
+  useRuntimeApi()
+  return React.useContext(LastResolutionContext)
 }
 
 export function useInteractionApi(): InteractionApi {
-  const {
-    snapshot,
-    lastResolution,
-    getSnapshot,
-    getActiveTurn,
-    getTurn,
-    resolveVoice,
-    submitVoice,
-    submitTurn,
-    trySubmitTurn,
-    confirmTurn,
-    cancelTurn,
-    resolveText,
-    dispatchResolution,
-    dispatchBatchResolutions,
-    submitUtterance,
-    recordEvent,
-    setSemanticFocus,
-    invalidateSnapshot,
-  } = useMultimodalRuntime()
+  const api = useRuntimeApi()
+  const snapshot = useInteractionSnapshot()
+  const lastResolution = useLastResolution()
 
   return React.useMemo(
     () => ({
       snapshot,
       lastResolution,
-      getSnapshot,
-      getActiveTurn,
-      getTurn,
-      resolveVoice,
-      submitVoice,
-      submitTurn,
-      trySubmitTurn,
-      confirmTurn,
-      cancelTurn,
-      resolveText,
-      dispatchResolution,
-      dispatchBatchResolutions,
-      submitUtterance,
-      recordEvent,
-      setSemanticFocus,
-      invalidateSnapshot,
+      getSnapshot: api.getSnapshot,
+      getActiveTurn: api.getActiveTurn,
+      getTurn: api.getTurn,
+      resolveVoice: api.resolveVoice,
+      submitVoice: api.submitVoice,
+      submitTurn: api.submitTurn,
+      trySubmitTurn: api.trySubmitTurn,
+      confirmTurn: api.confirmTurn,
+      cancelTurn: api.cancelTurn,
+      resolveText: api.resolveText,
+      dispatchResolution: api.dispatchResolution,
+      dispatchBatchResolutions: api.dispatchBatchResolutions,
+      submitUtterance: api.submitUtterance,
+      recordEvent: api.recordEvent,
+      setSemanticFocus: api.setSemanticFocus,
+      invalidateSnapshot: api.invalidateSnapshot,
     }),
-    [
-      dispatchResolution,
-      dispatchBatchResolutions,
-      getSnapshot,
-      getActiveTurn,
-      getTurn,
-      resolveVoice,
-      submitVoice,
-      submitTurn,
-      trySubmitTurn,
-      confirmTurn,
-      cancelTurn,
-      invalidateSnapshot,
-      lastResolution,
-      recordEvent,
-      resolveText,
-      setSemanticFocus,
-      snapshot,
-      submitUtterance,
-    ]
+    [api, lastResolution, snapshot]
   )
 }
 
 export function useActiveInteractionTurn(): InteractionTurn | undefined {
-  const { getActiveTurn } = useMultimodalRuntime()
-  const snapshot = useInteractionSnapshot()
-  return React.useMemo(() => getActiveTurn(), [getActiveTurn, snapshot])
+  const { getActiveTurn, subscribeTurns } = useRuntimeApi()
+  return React.useSyncExternalStore(subscribeTurns, getActiveTurn, getActiveTurn)
 }
 
 export function useInteractionTurn(turnId: string | undefined): InteractionTurn | undefined {
-  const { getTurn } = useMultimodalRuntime()
-  const snapshot = useInteractionSnapshot()
-  return React.useMemo(() => (turnId ? getTurn(turnId) : undefined), [getTurn, snapshot, turnId])
+  const { getTurn, subscribeTurns } = useRuntimeApi()
+  const getSnapshot = React.useCallback(
+    () => (turnId ? getTurn(turnId) : undefined),
+    [getTurn, turnId]
+  )
+  return React.useSyncExternalStore(subscribeTurns, getSnapshot, getSnapshot)
 }
 
 export function useInteractionTrace(turnId: string | undefined): InteractionTrace | undefined {
@@ -2744,5 +3046,5 @@ export function useSubmitUtterance(): (
   text: string,
   options?: InteractionSubmitOptions
 ) => Promise<InteractionSubmitResult> {
-  return useMultimodalRuntime().submitUtterance
+  return useRuntimeApi().submitUtterance
 }

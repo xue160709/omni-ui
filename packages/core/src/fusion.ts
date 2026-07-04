@@ -32,6 +32,26 @@ export type FusionWeights = {
   pointerActivationHalfLifeMs: number
   modelSuggestedTarget: number
   actionCompatibility: number
+  /**
+   * 中文：rule-first 模式下，跳过模型 resolver 组前要求“规则融合已就绪”的最低决策假设置信度。
+   * English: rule-first mode's minimum decision-hypothesis confidence required to skip the model resolver group once rule fusion is ready.
+   */
+  ruleFirstShortCircuitMinConfidence: number
+  /**
+   * 中文：llm-first 模式下，跳过规则 resolver 组前要求“模型融合已就绪”的最低决策假设置信度。
+   * English: llm-first mode's minimum decision-hypothesis confidence required to skip the rule resolver group once model fusion is ready.
+   */
+  llmFirstShortCircuitMinConfidence: number
+  /**
+   * 中文：rule-first 模式下，判定“模型已给出可信回退”所需的最低假设置信度。
+   * English: rule-first mode's minimum hypothesis confidence to treat a model resolver's answer as a trustworthy fallback.
+   */
+  modelFallbackMinConfidence: number
+  /**
+   * 中文：模型已给出可信回退时，规则假设的置信度按此系数衰减（而非直接丢弃），仍允许强 GUI 证据让规则候选胜出。
+   * English: When the model provides a trustworthy fallback, rule hypotheses are damped by this factor (not dropped), so strong GUI evidence can still let a rule candidate win.
+   */
+  ruleFallbackDampingFactor: number
 }
 
 export const defaultFusionWeights: FusionWeights = {
@@ -54,6 +74,10 @@ export const defaultFusionWeights: FusionWeights = {
   pointerActivationHalfLifeMs: 2_500,
   modelSuggestedTarget: 0.08,
   actionCompatibility: 0.15,
+  ruleFirstShortCircuitMinConfidence: 0.8,
+  llmFirstShortCircuitMinConfidence: 0.7,
+  modelFallbackMinConfidence: 0.7,
+  ruleFallbackDampingFactor: 0.5,
 }
 
 export type FusionRankerOptions = {
@@ -616,7 +640,7 @@ function latestSnapshotEventAt(snapshot: InteractionSnapshot): number {
   )
 }
 
-function resolveFusionWeights(options: FusionRankerOptions = {}): FusionWeights {
+export function resolveFusionWeights(options: FusionRankerOptions = {}): FusionWeights {
   return {
     ...defaultFusionWeights,
     ...options.weights,

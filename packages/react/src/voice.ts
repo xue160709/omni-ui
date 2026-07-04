@@ -1,4 +1,4 @@
-import type { InteractionTurn, VoiceInput } from "@omni-ui/core"
+import type { InteractionTurn, VoiceInput } from "@omni-ui/core/advanced"
 import * as React from "react"
 import { useInteractionApi } from "./runtime"
 
@@ -29,7 +29,17 @@ export function useVoiceAdapter(
 ): VoiceAdapterController {
   const interaction = useInteractionApi()
   const optionsRef = React.useRef(options)
+  const mountedRef = React.useRef(true)
   optionsRef.current = options
+
+  React.useEffect(() => {
+    // 中文：与 runtime.tsx 的 mountedRef 同理，StrictMode 的 mount → cleanup → mount 需要在 setup 阶段复位。
+    // English: Same as runtime.tsx's mountedRef; StrictMode's mount → cleanup → mount needs a reset in the setup phase.
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   React.useEffect(() => {
     if (!adapter) return undefined
@@ -39,8 +49,12 @@ export function useVoiceAdapter(
       const shouldSubmit = input.kind === "final" && optionsRef.current.submitFinal !== false
       const work = shouldSubmit ? interaction.submitVoice(input) : interaction.resolveVoice(input)
       void work
-        .then((turn) => optionsRef.current.onTurn?.(turn))
-        .catch((error) => optionsRef.current.onError?.(error))
+        .then((turn) => {
+          if (mountedRef.current) optionsRef.current.onTurn?.(turn)
+        })
+        .catch((error) => {
+          if (mountedRef.current) optionsRef.current.onError?.(error)
+        })
     })
   }, [adapter, interaction])
 
@@ -49,11 +63,13 @@ export function useVoiceAdapter(
 
     const controller = new AbortController()
     void Promise.resolve(adapter.start({ signal: controller.signal })).catch((error) =>
-      optionsRef.current.onError?.(error)
+      mountedRef.current ? optionsRef.current.onError?.(error) : undefined
     )
     return () => {
       controller.abort()
-      void Promise.resolve(adapter.stop()).catch((error) => optionsRef.current.onError?.(error))
+      void Promise.resolve(adapter.stop()).catch((error) => {
+        if (mountedRef.current) optionsRef.current.onError?.(error)
+      })
     }
   }, [adapter, options.autoStart])
 
