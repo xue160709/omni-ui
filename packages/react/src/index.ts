@@ -13,7 +13,7 @@ export {
   defineInteractionManifest,
   defineMultimodalConfig,
   omniErrorCodes,
-} from "@omni-ui/core"
+} from "@xue160709/omni-ui-core"
 export {
   CommandInput,
   MultimodalGroup,
@@ -81,7 +81,7 @@ export type {
   StandardSchemaV1,
   ValidationResult,
   VoiceInput,
-} from "@omni-ui/core"
+} from "@xue160709/omni-ui-core"
 export type {
   CommandInputProps,
   InteractionApi,

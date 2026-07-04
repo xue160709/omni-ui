@@ -34,4 +34,4 @@ Enable DevTools in local development and staging when you need to debug resolver
 
 ## Import
 
-DevTools are exported from the optional `@omni-ui/react/devtools` entry so production bundles can keep the main runtime path small.
+DevTools are exported from the optional `@xue160709/omni-ui-react/devtools` entry so production bundles can keep the main runtime path small.

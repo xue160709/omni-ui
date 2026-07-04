@@ -3,8 +3,8 @@
 Use the same setup as [`examples/react-vite-minimal`](../../examples/react-vite-minimal/).
 
 ```tsx
-import "@omni-ui/react/styles.css"
-import { MultimodalProvider } from "@omni-ui/react"
+import "@xue160709/omni-ui-react/styles.css"
+import { MultimodalProvider } from "@xue160709/omni-ui-react"
 ```
 
 For local repository validation, run:

@@ -4,8 +4,8 @@ import type {
   InteractionObject,
   PrimitiveAction,
   PrimitiveActionId,
-} from "@omni-ui/core/advanced"
-import { normalizePrimitiveAction, normalizePrimitiveActions } from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
+import { normalizePrimitiveAction, normalizePrimitiveActions } from "@xue160709/omni-ui-core/advanced"
 
 let domNodeCounter = 0
 

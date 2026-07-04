@@ -1,4 +1,4 @@
-import type { InteractionTurn, VoiceInput } from "@omni-ui/core/advanced"
+import type { InteractionTurn, VoiceInput } from "@xue160709/omni-ui-core/advanced"
 import * as React from "react"
 import { useInteractionApi } from "./runtime"
 

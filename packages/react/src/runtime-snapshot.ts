@@ -1,4 +1,4 @@
-import type { InteractionObject } from "@omni-ui/core/advanced"
+import type { InteractionObject } from "@xue160709/omni-ui-core/advanced"
 import { getElementLabel, isElementVisible } from "./dom"
 import type { RegisteredGroup, RegisteredNode } from "./runtime-types"
 

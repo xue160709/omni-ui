@@ -8,9 +8,9 @@ import {
   useActionExecutor,
   useInteractionApi,
   type IntentResolver,
-} from "@omni-ui/react"
-import { OmniDevTools } from "@omni-ui/react/devtools"
-import { useActiveInteractionTurn } from "@omni-ui/react/advanced"
+} from "@xue160709/omni-ui-react"
+import { OmniDevTools } from "@xue160709/omni-ui-react/devtools"
+import { useActiveInteractionTurn } from "@xue160709/omni-ui-react/advanced"
 
 type Account = {
   id: string

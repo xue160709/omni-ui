@@ -1,4 +1,4 @@
-# @omni-ui/react
+# @xue160709/omni-ui-react
 
 React runtime for OmniUI.
 
@@ -7,15 +7,15 @@ Use this package when you want to add text, voice, chat, keyboard, or AI-assiste
 ## Install
 
 ```bash
-npm install @omni-ui/react
+npm install @xue160709/omni-ui-react
 ```
 
-`@omni-ui/react` depends on `@omni-ui/core` and re-exports the common core APIs, so most React apps only need this package.
+`@xue160709/omni-ui-react` depends on `@xue160709/omni-ui-core` and re-exports the common core APIs, so most React apps only need this package.
 
 Import default styles explicitly:
 
 ```ts
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
 The root entry does not import CSS automatically.
@@ -33,7 +33,7 @@ import {
   defineAction,
   defineMultimodalConfig,
   useActionExecutor,
-} from "@omni-ui/react"
+} from "@xue160709/omni-ui-react"
 
 const completeTodo = defineAction<{ todoId: string }>({
   id: "todo.complete",

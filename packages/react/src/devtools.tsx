@@ -4,7 +4,7 @@ import {
   type InteractionTrace,
   type InteractionTurn,
   type InteractionTurnStatus,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 import {
   useActiveInteractionTurn,
   useInteractionTrace,

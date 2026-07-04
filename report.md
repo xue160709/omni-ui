@@ -110,7 +110,7 @@ function isModelResolverId(id: string): boolean {
 
 `packages/core/dist/index.js` 第一行是 `export * from "./assistant"`——无 `.js` 扩展名。根源：`tsconfig.base.json` 使用 `moduleResolution: "Bundler"`，tsc 不改写相对导入。实测 `node --input-type=module -e "import('...dist/index.js')"` 直接 `ERR_MODULE_NOT_FOUND`。
 
-影响：所有产物只能被打包器（Vite/webpack）消费。但 `@omni-ui/core/server`（server resolver 场景）的目标环境恰恰是纯 Node 服务端——这条官方宣传的路径当前是坏的。`scripts/verify-package-consumer.mjs` 只验证了打包器消费，没发现这个问题。
+影响：所有产物只能被打包器（Vite/webpack）消费。但 `@xue160709/omni-ui-core/server`（server resolver 场景）的目标环境恰恰是纯 Node 服务端——这条官方宣传的路径当前是坏的。`scripts/verify-package-consumer.mjs` 只验证了打包器消费，没发现这个问题。
 
 **方案**：源代码相对导入统一带 `.js` 扩展名（`moduleResolution: "NodeNext"` 可强制检查），或构建改用 tsup/rollup 输出。verify 流水线加一条「纯 Node import 冒烟测试」。
 
@@ -148,7 +148,7 @@ function isModelResolverId(id: string): boolean {
 
 全库无任何 `SpeechRecognition` 适配器（仅 demo-todo 应用层写了一份）。`VoiceAdapter`（`voice.ts:5-9`）作为 seam 设计是对的，但作为「多模态控件库」，浏览器语音是核心卖点，让每个接入方自己处理 Web Speech 的浏览器兼容、权限拒绝、错误恢复、Safari 前缀，是把最难的部分留给了用户。
 
-**方案**：提供官方 `createWebSpeechAdapter()`（可放独立入口 `@omni-ui/react/voice-web`），内置兼容检测、权限错误分类（对齐 `OMNI_VOICE_*` 错误码）、自动重启策略；demo 的实现直接下沉即可。
+**方案**：提供官方 `createWebSpeechAdapter()`（可放独立入口 `@xue160709/omni-ui-react/voice-web`），内置兼容检测、权限错误分类（对齐 `OMNI_VOICE_*` 错误码）、自动重启策略；demo 的实现直接下沉即可。
 
 #### B8【P2】若干资源泄漏与生命周期弱点
 
@@ -177,7 +177,7 @@ function isModelResolverId(id: string): boolean {
 
 | # | 问题 | 位置 | 影响 |
 |---|------|------|------|
-| D1 | **npm 未发布**，Quick Start 第一步 `npm install @omni-ui/react` 即失败，tarball 流程藏在 README 一句话里 | README:25 | 第一印象直接劝退 |
+| D1 | **npm 未发布**，Quick Start 第一步 `npm install @xue160709/omni-ui-react` 即失败，tarball 流程藏在 README 一句话里 | README:25 | 第一印象直接劝退 |
 | D2 | 最小示例不在 workspaces、无 `dev` 脚本，克隆后无法独立 `npm i && npm run dev` | 根 `package.json` / `examples/react-vite-minimal/package.json` | 「5 分钟上手」实际走不通 |
 | D3 | 主入口 `export *` 暴露约 450+ 符号（core 源码约 317 处 export），无「公开 API vs 内部 API」边界 | `packages/react/src/index.ts:3`、`packages/core/src/index.ts` | IDE 补全噪音大，语义化版本承诺范围失控 |
 | D4 | `paramsSchema` 需手写 `safeParse` + 显式泛型，无 Zod 等 Standard Schema 集成，且 schema 不能反推 `TParams` | `examples/.../App.tsx:28-35`、`core/src/schema.ts` | 每个 action 8 行样板代码 |

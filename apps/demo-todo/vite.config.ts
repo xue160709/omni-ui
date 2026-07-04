@@ -18,23 +18,23 @@ export default defineConfig(({ mode }) => {
       : {
           alias: [
             {
-              find: "@omni-ui/react/styles.css",
+              find: "@xue160709/omni-ui-react/styles.css",
               replacement: path.resolve(__dirname, "../../packages/react/src/styles.css"),
             },
             {
-              find: "@omni-ui/react/voice-web",
+              find: "@xue160709/omni-ui-react/voice-web",
               replacement: path.resolve(__dirname, "../../packages/react/src/voice-web.ts"),
             },
             {
-              find: "@omni-ui/core/advanced",
+              find: "@xue160709/omni-ui-core/advanced",
               replacement: path.resolve(__dirname, "../../packages/core/src/advanced.ts"),
             },
             {
-              find: "@omni-ui/core",
+              find: "@xue160709/omni-ui-core",
               replacement: path.resolve(__dirname, "../../packages/core/src/index.ts"),
             },
             {
-              find: "@omni-ui/react",
+              find: "@xue160709/omni-ui-react",
               replacement: path.resolve(__dirname, "../../packages/react/src/index.ts"),
             },
           ],

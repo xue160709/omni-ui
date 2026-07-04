@@ -13,8 +13,8 @@ import {
   type InteractionObject,
   type LocalInteractionReplyContext,
   type RuntimeSchema,
-} from "@omni-ui/react"
-import { createWebSpeechAdapter } from "@omni-ui/react/voice-web"
+} from "@xue160709/omni-ui-react"
+import { createWebSpeechAdapter } from "@xue160709/omni-ui-react/voice-web"
 import * as React from "react"
 import {
   assistantLocalFastPathPolicy,

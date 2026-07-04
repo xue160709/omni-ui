@@ -1,13 +1,13 @@
-# @omni-ui/core
+# @xue160709/omni-ui-core
 
 Framework-agnostic primitives for OmniUI.
 
-Most React applications should install `@omni-ui/react` instead. Use `@omni-ui/core` directly when you are building a non-React adapter, writing a custom resolver, or running server-side assistant and validation helpers.
+Most React applications should install `@xue160709/omni-ui-react` instead. Use `@xue160709/omni-ui-core` directly when you are building a non-React adapter, writing a custom resolver, or running server-side assistant and validation helpers.
 
 ## Install
 
 ```bash
-npm install @omni-ui/core
+npm install @xue160709/omni-ui-core
 ```
 
 ## What It Provides
@@ -25,7 +25,7 @@ Executors should return structured results such as `{ status: "changed" }`, `{ s
 ## Custom Resolver Example
 
 ```ts
-import type { IntentResolver } from "@omni-ui/core"
+import type { IntentResolver } from "@xue160709/omni-ui-core"
 
 export const helpResolver: IntentResolver = {
   id: "help",
@@ -50,12 +50,12 @@ export const helpResolver: IntentResolver = {
 }
 ```
 
-React apps can pass custom resolvers to `MultimodalProvider` from `@omni-ui/react`.
+React apps can pass custom resolvers to `MultimodalProvider` from `@xue160709/omni-ui-react`.
 
 ## Server-Only LLM Resolver Example
 
 ```ts
-import { createOpenAIResolver } from "@omni-ui/core"
+import { createOpenAIResolver } from "@xue160709/omni-ui-core"
 
 export const resolver = createOpenAIResolver({
   model: process.env.OPENAI_MODEL,

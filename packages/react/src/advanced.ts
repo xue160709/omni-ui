@@ -1,4 +1,4 @@
-export * from "@omni-ui/core/advanced"
+export * from "@xue160709/omni-ui-core/advanced"
 export * from "./assistant"
 export * from "./assistant-conversation"
 export * from "./routes"

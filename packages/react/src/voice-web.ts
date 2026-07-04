@@ -1,4 +1,4 @@
-import { omniErrorCodes, type OmniError, type VoiceInput } from "@omni-ui/core/advanced"
+import { omniErrorCodes, type OmniError, type VoiceInput } from "@xue160709/omni-ui-core/advanced"
 import type { VoiceAdapter } from "./voice"
 
 export type WebSpeechAdapterOptions = {

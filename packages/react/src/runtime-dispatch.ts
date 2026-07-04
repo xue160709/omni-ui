@@ -18,7 +18,7 @@ import {
   type OmniError,
   type ResolvedInteraction,
   type UnifiedFocus,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 
 export type ResolutionProvenance = NonNullable<ResolvedInteraction["provenance"]>
 
@@ -142,7 +142,7 @@ export function toInteractionSubmitResult(input: {
   dispatchResult: DispatchResult
   pendingCommand?: CommandEnvelope
   execution: NonNullable<InteractionSubmitResult["execution"]>
-  target?: import("@omni-ui/core/advanced").InteractionObject
+  target?: import("@xue160709/omni-ui-core/advanced").InteractionObject
   action?: ActionPayload
 }): InteractionSubmitResult {
   const { baseResult, dispatchResult, pendingCommand, execution, target, action } = input

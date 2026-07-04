@@ -7,7 +7,7 @@ import {
   type ResolvedInteraction,
   type ResolutionBundle,
   type InteractionTurn,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 import { resolutionFromTurnDecision, stripActionType } from "./runtime-dispatch"
 
 export function resolveClarificationAnswer(

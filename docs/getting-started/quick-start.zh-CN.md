@@ -7,7 +7,7 @@
 发布包可用时：
 
 ```bash
-npm install @omni-ui/react
+npm install @xue160709/omni-ui-react
 ```
 
 当前仓库仍是 alpha。如果你的 npm 环境还没有对应发布包，请先在仓库内验证本地 tarball：
@@ -22,15 +22,15 @@ npm run verify:package-consumer
 OmniUI 默认样式需要显式导入。请在应用入口导入一次：
 
 ```tsx
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
-`@omni-ui/react` 根入口不会自动导入 CSS。
+`@xue160709/omni-ui-react` 根入口不会自动导入 CSS。
 
 ## 3. 定义 Action
 
 ```tsx
-import { defineAction } from "@omni-ui/react"
+import { defineAction } from "@xue160709/omni-ui-react"
 
 const completeTodo = defineAction<{ todoId: string }>({
   id: "todo.complete",
@@ -71,7 +71,7 @@ const completeTodo = defineAction({
 ## 4. 添加本地规则
 
 ```tsx
-import { defineMultimodalConfig } from "@omni-ui/react"
+import { defineMultimodalConfig } from "@xue160709/omni-ui-react"
 
 const config = defineMultimodalConfig({
   rules: [
@@ -90,7 +90,7 @@ const config = defineMultimodalConfig({
 ## 5. 挂载 Runtime
 
 ```tsx
-import { MultimodalProvider } from "@omni-ui/react"
+import { MultimodalProvider } from "@xue160709/omni-ui-react"
 
 export function App() {
   return (
@@ -104,7 +104,7 @@ export function App() {
 ## 6. 绑定 Executor
 
 ```tsx
-import { useActionExecutor } from "@omni-ui/react"
+import { useActionExecutor } from "@xue160709/omni-ui-react"
 
 function TodoPage() {
   const [todos, setTodos] = React.useState([
@@ -130,7 +130,7 @@ Executor 建议返回结构化结果，例如 `{ status: "changed" }`。返回 `
 ## 7. 标记页面和对象
 
 ```tsx
-import { CommandInput, MultimodalGroup, MultimodalPage } from "@omni-ui/react"
+import { CommandInput, MultimodalGroup, MultimodalPage } from "@xue160709/omni-ui-react"
 
 function TodoList({ todos }: { todos: Array<{ id: string; title: string; completed: boolean }> }) {
   return (

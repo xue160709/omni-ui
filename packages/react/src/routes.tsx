@@ -6,7 +6,7 @@ import {
   type ActionPayload,
   type ExecuteScope,
   type InteractionObject,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 import * as React from "react"
 import { useInteractionActions, useInteractionManifest, useInteractionObjects } from "./runtime"
 

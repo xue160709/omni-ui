@@ -5,7 +5,7 @@ import {
   defineMultimodalConfig,
   type LocalExecutionPolicy,
   type ModelActionPolicy,
-} from "@omni-ui/react"
+} from "@xue160709/omni-ui-react"
 
 export const assistantLocalFastPathPolicy = {
   mode: "allowlist",

@@ -33,5 +33,5 @@ export {
   type UseInteractionNavigationHistoryOptions,
   type UseInteractionAssistantOptions,
   type UseInteractionRoutesOptions,
-} from "@omni-ui/react"
-import "@omni-ui/react/styles.css"
+} from "@xue160709/omni-ui-react"
+import "@xue160709/omni-ui-react/styles.css"

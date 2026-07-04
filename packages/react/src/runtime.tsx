@@ -59,7 +59,7 @@ import {
   type ResolvedInteraction,
   type UnifiedFocus,
   type VoiceInput,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 import * as React from "react"
 import {
   createDomExtractionCache,

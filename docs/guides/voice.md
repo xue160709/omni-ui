@@ -11,8 +11,8 @@ The same local validation, policy, confirmation, and executor path applies to vo
 Browser projects can use the official Web Speech adapter:
 
 ```tsx
-import { createWebSpeechAdapter } from "@omni-ui/react/voice-web"
-import { useVoiceAdapter } from "@omni-ui/react"
+import { createWebSpeechAdapter } from "@xue160709/omni-ui-react/voice-web"
+import { useVoiceAdapter } from "@xue160709/omni-ui-react"
 
 const adapter = createWebSpeechAdapter({
   lang: "zh-CN",

@@ -6,11 +6,11 @@ const packDir = process.argv[2]
 if (!packDir) throw new Error("Usage: node scripts/verify-package-consumer.mjs <pack-dir>")
 
 const files = readdirSync(packDir)
-const corePack = files.find((file) => /^omni-ui-core-.*\.tgz$/.test(file))
-const reactPack = files.find((file) => /^omni-ui-react-.*\.tgz$/.test(file))
+const corePack = files.find((file) => /^xue160709-omni-ui-core-.*\.tgz$/.test(file))
+const reactPack = files.find((file) => /^xue160709-omni-ui-react-.*\.tgz$/.test(file))
 
-if (!corePack) throw new Error("Missing @omni-ui/core tarball.")
-if (!reactPack) throw new Error("Missing @omni-ui/react tarball.")
+if (!corePack) throw new Error("Missing @xue160709/omni-ui-core tarball.")
+if (!reactPack) throw new Error("Missing @xue160709/omni-ui-react tarball.")
 
 assertTarball(join(packDir, corePack), [
   "package/dist/index.d.ts",
@@ -44,11 +44,11 @@ function assertTarball(tarball, expectedEntries) {
   })
   const parsed = JSON.parse(packageJson)
   if (!parsed.exports?.["."]) throw new Error(`${parsed.name} is missing root export`)
-  if (parsed.name === "@omni-ui/react") {
-    if (!parsed.exports["./styles"]) throw new Error("@omni-ui/react is missing ./styles export")
-    if (!parsed.exports["./devtools"]) throw new Error("@omni-ui/react is missing ./devtools export")
+  if (parsed.name === "@xue160709/omni-ui-react") {
+    if (!parsed.exports["./styles"]) throw new Error("@xue160709/omni-ui-react is missing ./styles export")
+    if (!parsed.exports["./devtools"]) throw new Error("@xue160709/omni-ui-react is missing ./devtools export")
     if (!parsed.peerDependencies?.react || !parsed.peerDependencies?.["react-dom"]) {
-      throw new Error("@omni-ui/react peerDependencies are incomplete")
+      throw new Error("@xue160709/omni-ui-react peerDependencies are incomplete")
     }
   }
 }

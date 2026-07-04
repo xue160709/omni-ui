@@ -10,7 +10,7 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
-import { useInteractionNode, type InteractionHint } from "@omni-ui/react"
+import { useInteractionNode, type InteractionHint } from "@xue160709/omni-ui-react"
 import { composeRefs } from "./utils"
 
 type MultimodalBreadcrumbLinkProps = React.ComponentProps<typeof ShadcnBreadcrumbLink> & {

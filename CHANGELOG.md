@@ -12,10 +12,10 @@
 
 ### Changed
 
-- Clarified that most React apps install `@omni-ui/react` only.
-- Clarified that `@omni-ui/shadcn` is optional and not required for runtime integration.
+- Clarified that most React apps install `@xue160709/omni-ui-react` only.
+- Clarified that `@xue160709/omni-ui-shadcn` is optional and not required for runtime integration.
 - Clarified package version, protocol version, and pre-release status.
-- Switched `@omni-ui/react` styles to an explicit CSS import strategy.
+- Switched `@xue160709/omni-ui-react` styles to an explicit CSS import strategy.
 - Kept package-consumer validation on package exports and tarball contents.
 
 ### Fixed

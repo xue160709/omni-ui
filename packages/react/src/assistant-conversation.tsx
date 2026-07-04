@@ -1,4 +1,4 @@
-import type { CommandEnvelope, DispatchResult, InteractionSubmitResult } from "@omni-ui/core/advanced"
+import type { CommandEnvelope, DispatchResult, InteractionSubmitResult } from "@xue160709/omni-ui-core/advanced"
 import * as React from "react"
 import {
   useInteractionAssistant,

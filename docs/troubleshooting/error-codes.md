@@ -1,6 +1,6 @@
 # Error Codes
 
-OmniUI errors use the `OmniError` shape from `@omni-ui/core`:
+OmniUI errors use the `OmniError` shape from `@xue160709/omni-ui-core`:
 
 ```ts
 type OmniError = {

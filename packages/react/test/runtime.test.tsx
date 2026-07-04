@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { createSnapshotAnchor, type InteractionSnapshot } from "@omni-ui/core"
+import { createSnapshotAnchor, type InteractionSnapshot } from "@xue160709/omni-ui-core"
 import * as React from "react"
 import { renderToString } from "react-dom/server"
 import { afterEach, describe, expect, it, vi } from "vitest"

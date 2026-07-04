@@ -7,7 +7,7 @@ import {
   defineAction,
   defineMultimodalConfig,
   useActionExecutor,
-} from "@omni-ui/react"
+} from "@xue160709/omni-ui-react"
 
 type Todo = {
   id: string

@@ -4,34 +4,34 @@ This directory contains the publishable OmniUI packages.
 
 ## Package Responsibilities
 
-### `@omni-ui/react`
+### `@xue160709/omni-ui-react`
 
 Use this for most React apps. It includes React runtime primitives, hooks, `CommandInput`, page and entity registration, action executor binding, resolver configuration, and optional development helpers.
 
 Most React projects only install this package:
 
 ```bash
-npm install @omni-ui/react
+npm install @xue160709/omni-ui-react
 ```
 
-### `@omni-ui/core`
+### `@xue160709/omni-ui-core`
 
 Use this for framework-agnostic protocols, manifests, command envelopes, validation, policies, resolver adapters, testing helpers, or server-side integration.
 
-React apps usually do not install it directly because `@omni-ui/react` depends on it and re-exports the common APIs.
+React apps usually do not install it directly because `@xue160709/omni-ui-react` depends on it and re-exports the common APIs.
 
-### `@omni-ui/shadcn`
+### `@xue160709/omni-ui-shadcn`
 
 This is optional. It provides shadcn/ui-compatible source components and registry recipes. It is not required for the OmniUI runtime.
 
 ## Package Relationship
 
 ```text
-@omni-ui/react
-  -> @omni-ui/core   (runtime dependency, common APIs re-exported)
+@xue160709/omni-ui-react
+  -> @xue160709/omni-ui-core   (runtime dependency, common APIs re-exported)
 
-@omni-ui/shadcn
-  -> @omni-ui/react  (peer dependency for generated source recipes)
+@xue160709/omni-ui-shadcn
+  -> @xue160709/omni-ui-react  (peer dependency for generated source recipes)
 ```
 
 ## Integration Guides

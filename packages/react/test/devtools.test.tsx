@@ -3,7 +3,7 @@ import {
   createInteractionSnapshot,
   createInteractionTurn,
   createSnapshotAnchor,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 import { countIllegalTurnTransitions } from "../src/devtools"
 
 describe("DevTools diagnostics", () => {

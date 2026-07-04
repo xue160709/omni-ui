@@ -7,7 +7,7 @@ import {
   type InteractionTurn,
   type ResolvedInteraction,
   type VoiceInput,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 
 export async function resolvePartialVoicePreview(
   input: VoiceInput,

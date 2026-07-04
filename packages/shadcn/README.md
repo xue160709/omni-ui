@@ -1,8 +1,8 @@
-# @omni-ui/shadcn
+# @xue160709/omni-ui-shadcn
 
 Optional shadcn registry source for OmniUI.
 
-Use `@omni-ui/react` directly when you are adding multimodal behavior to an existing React app. Use this registry when you want editable shadcn-style wrappers and starter recipes installed into your project.
+Use `@xue160709/omni-ui-react` directly when you are adding multimodal behavior to an existing React app. Use this registry when you want editable shadcn-style wrappers and starter recipes installed into your project.
 
 The registry installs source files into `components/multimodal/*`. It does not replace or overwrite your existing `components/ui/*`.
 
@@ -60,7 +60,7 @@ The registry intentionally relies on the consumer app's shadcn components, Tailw
 Registry source recipes import OmniUI base styles with:
 
 ```ts
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
 ## Maintainer Commands

@@ -13,18 +13,18 @@ This audit maps the unified runtime/DX checklist to repository evidence and repe
 Commands run successfully:
 
 ```bash
-npm --workspace @omni-ui/core run build
-npm --workspace @omni-ui/core run test
-npm --workspace @omni-ui/react run typecheck
-npm --workspace @omni-ui/react run test
+npm --workspace @xue160709/omni-ui-core run build
+npm --workspace @xue160709/omni-ui-core run test
+npm --workspace @xue160709/omni-ui-react run typecheck
+npm --workspace @xue160709/omni-ui-react run test
 npm run build:runtime
 npm run verify:package-consumer
 ```
 
 Observed passing coverage:
 
-- `@omni-ui/core`: 21 test files, 96 tests passed.
-- `@omni-ui/react`: 1 test file, 44 tests passed.
+- `@xue160709/omni-ui-core`: 21 test files, 96 tests passed.
+- `@xue160709/omni-ui-react`: 1 test file, 44 tests passed.
 - `build:runtime`: core and React production builds passed.
 - `verify:package-consumer`: package tarball smoke, demo-todo package-consumer typecheck, 28 tests, and production build passed.
 
@@ -44,7 +44,7 @@ Observed passing coverage:
 | Provider uses shared conflict lock. | Done | React runtime passes one `CommandConflictLock` through domain, primitive, batch, confirmation, and Turn submission paths. |
 | Stale policy defaults strict. | Done | `defineAction` defaults `stalePolicy` to `strict`; dispatcher reads action `stalePolicy`, supports `revalidate.stateKeys`, and keeps primitive commands strict. |
 | Action events and Focus form a feedback loop. | Done | Dispatcher validation/execution/verification/result lifecycle events are recorded with command provenance; semantic focus updates only after committed dispatch results. |
-| Public API separates root, advanced, devtools, testing, server, protocol, and styles. | Done | Package exports exist for `@omni-ui/core/advanced`, `server`, `testing`, `protocol`; React exports include `advanced`, `devtools`, `server`, `testing`, `styles`. |
+| Public API separates root, advanced, devtools, testing, server, protocol, and styles. | Done | Package exports exist for `@xue160709/omni-ui-core/advanced`, `server`, `testing`, `protocol`; React exports include `advanced`, `devtools`, `server`, `testing`, `styles`. |
 | `defineAction` and `useActionExecutor` are available. | Done | Implemented in core and React, with minimal Vite example using both. |
 | `modelCallable` defaults false. | Done | `defineAction` and registry normalization keep model execution opt-in. |
 | Errors use stable `OmniError` codes. | Done | `packages/core/src/errors.ts` provides stable error constants and mapping helpers. |
@@ -52,8 +52,8 @@ Observed passing coverage:
 | Snapshot/Trace/Event privacy boundary remains intact. | Done | Existing privacy redaction remains covered by core privacy tests; DevTools export is sanitized. |
 | README and five-minute tutorial are consumer-first and need no API key. | Done | `README.md`, `README_CN.md`, and `examples/react-vite-minimal` use local actions first; low-level docs now prefer Turn submission and move legacy dispatch into migration guidance. |
 | Example source is unambiguous. | Done | Todo demo is `apps/demo-todo`; legacy docs-app references were updated. |
-| Package consumer CI, CSS export, peer dependencies, and guides exist. | Done | `npm run verify:package-consumer`, `@omni-ui/react/styles.css`, React 18/19 peer range, and guides under `docs/guides/`. |
-| Changesets/release/protocol docs exist. | Done | `.changeset/config.json`, `docs/release.md`, and `@omni-ui/core/protocol` with version negotiation and envelopes. |
+| Package consumer CI, CSS export, peer dependencies, and guides exist. | Done | `npm run verify:package-consumer`, `@xue160709/omni-ui-react/styles.css`, React 18/19 peer range, and guides under `docs/guides/`. |
+| Changesets/release/protocol docs exist. | Done | `.changeset/config.json`, `docs/release.md`, and `@xue160709/omni-ui-core/protocol` with version negotiation and envelopes. |
 
 ## Notes
 

@@ -50,11 +50,11 @@
   <rect x="70" y="170" width="1660" height="82" rx="20" class="card"/>
   <text x="105" y="222" class="sans section ink">包分层</text>
   <rect x="270" y="184" width="285" height="42" rx="21" class="pill blue"/>
-  <text x="295" y="213" class="mono small ink">@omni-ui/react</text>
+  <text x="295" y="213" class="mono small ink">@xue160709/omni-ui-react</text>
   <rect x="595" y="184" width="285" height="42" rx="21" class="pill teal"/>
-  <text x="622" y="213" class="mono small ink">@omni-ui/core</text>
+  <text x="622" y="213" class="mono small ink">@xue160709/omni-ui-core</text>
   <rect x="920" y="184" width="310" height="42" rx="21" class="pill amber"/>
-  <text x="946" y="213" class="mono small ink">@omni-ui/shadcn</text>
+  <text x="946" y="213" class="mono small ink">@xue160709/omni-ui-shadcn</text>
   <rect x="1270" y="184" width="370" height="42" rx="21" class="pill rose"/>
   <text x="1296" y="213" class="mono small ink">apps/demo-todo Todo demo</text>
   <text x="276" y="242" class="sans tiny muted">Provider / hooks / DOM adapter</text>

@@ -19,7 +19,7 @@ OmniUI 不拥有你的业务状态。业务 action 和 executor 由应用自己�
 大多数 React 项目只需要：
 
 ```bash
-npm install @omni-ui/react
+npm install @xue160709/omni-ui-react
 ```
 
 当前仓库仍处于 pre-release。如果你的 npm 环境还没有对应发布包，请先用 `npm run verify:package-consumer` 生成并验证本地 tarball。
@@ -27,18 +27,18 @@ npm install @omni-ui/react
 默认样式需要显式导入：
 
 ```ts
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
-`@omni-ui/react` 根入口不会自动导入 CSS。
+`@xue160709/omni-ui-react` 根入口不会自动导入 CSS。
 
 ## 应该使用哪个包？
 
-- 大多数 React 应用：`@omni-ui/react`
-- 框架无关协议、校验、CommandEnvelope、resolver adapter 或服务端集成：`@omni-ui/core`
-- 可选的 shadcn/ui 源码组件和 registry recipe：`@omni-ui/shadcn`
+- 大多数 React 应用：`@xue160709/omni-ui-react`
+- 框架无关协议、校验、CommandEnvelope、resolver adapter 或服务端集成：`@xue160709/omni-ui-core`
+- 可选的 shadcn/ui 源码组件和 registry recipe：`@xue160709/omni-ui-shadcn`
 
-使用 OmniUI runtime 不需要 shadcn。React 应用通常也不需要手动安装 `@omni-ui/core`，因为它已经是 `@omni-ui/react` 的依赖，并由 React 包重新导出常用 API。
+使用 OmniUI runtime 不需要 shadcn。React 应用通常也不需要手动安装 `@xue160709/omni-ui-core`，因为它已经是 `@xue160709/omni-ui-react` 的依赖，并由 React 包重新导出常用 API。
 
 ## 5 分钟本地命令
 

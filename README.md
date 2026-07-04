@@ -19,7 +19,7 @@ Release notes stay under [Unreleased](CHANGELOG.md) until a GitHub Release and n
 For most React apps:
 
 ```bash
-npm install @omni-ui/react
+npm install @xue160709/omni-ui-react
 ```
 
 This repository is still pre-release. If a package is not published in your npm environment yet, validate and consume local tarballs with `npm run verify:package-consumer`.
@@ -27,18 +27,18 @@ This repository is still pre-release. If a package is not published in your npm 
 Default styles are explicit:
 
 ```ts
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
-The root `@omni-ui/react` entry does not import CSS for you.
+The root `@xue160709/omni-ui-react` entry does not import CSS for you.
 
 ## Which Package Should I Use?
 
-- Most React apps: `@omni-ui/react`
-- Framework-agnostic protocols, validation, command envelopes, resolver adapters, or server integration: `@omni-ui/core`
-- Optional shadcn/ui source components and registry recipes: `@omni-ui/shadcn`
+- Most React apps: `@xue160709/omni-ui-react`
+- Framework-agnostic protocols, validation, command envelopes, resolver adapters, or server integration: `@xue160709/omni-ui-core`
+- Optional shadcn/ui source components and registry recipes: `@xue160709/omni-ui-shadcn`
 
-You do not need shadcn to use the OmniUI runtime. React apps usually do not install `@omni-ui/core` directly because `@omni-ui/react` depends on it and re-exports the common APIs.
+You do not need shadcn to use the OmniUI runtime. React apps usually do not install `@xue160709/omni-ui-core` directly because `@xue160709/omni-ui-react` depends on it and re-exports the common APIs.
 
 ## 5-Minute Local Command
 
@@ -47,7 +47,7 @@ The first command needs no LLM API key, microphone permission, shadcn dependency
 Import styles once in your app entry:
 
 ```tsx
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
 Then register a local rule, mark visible Todo rows, and bind an app-owned executor:
@@ -62,7 +62,7 @@ import {
   defineAction,
   defineMultimodalConfig,
   useActionExecutor,
-} from "@omni-ui/react"
+} from "@xue160709/omni-ui-react"
 
 type Todo = {
   id: string

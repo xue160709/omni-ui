@@ -16,9 +16,9 @@ Baseline result: passed.
 
 Observed baseline coverage:
 
-- `@omni-ui/core`: 5 test files, 24 tests passed.
-- `@omni-ui/react`: 1 test file, 19 tests passed.
-- `@omni-ui/shadcn`: 1 test file, 1 test passed.
+- `@xue160709/omni-ui-core`: 5 test files, 24 tests passed.
+- `@xue160709/omni-ui-react`: 1 test file, 19 tests passed.
+- `@xue160709/omni-ui-shadcn`: 1 test file, 1 test passed.
 - `apps/demo-todo`: 1 test file, 28 tests passed.
 - Runtime package builds and demo production build passed.
 

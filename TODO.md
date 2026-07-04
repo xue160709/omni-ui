@@ -29,15 +29,15 @@
 
 - [x] **[P0][B1] 修复 ESM 构建产物扩展名**
   - 源码相对导入统一补 `.js` 后缀（建议 `moduleResolution: "NodeNext"` 强制约束），或将 `packages/core`、`packages/react` 构建切换到 tsup
-  - `scripts/` 增加纯 Node 冒烟：`node --input-type=module -e "import('@omni-ui/core/server')"` 纳入 `verify:release`
+  - `scripts/` 增加纯 Node 冒烟：`node --input-type=module -e "import('@xue160709/omni-ui-core/server')"` 纳入 `verify:release`
   - ✅ 纯 Node 22 环境可 import 全部子路径入口
-- [ ] **[P0][D1] 发布 `@omni-ui/core` / `@omni-ui/react` alpha 版到 npm**
-  - ✅ Quick Start 第一步 `npm install @omni-ui/react` 可执行
+- [ ] **[P0][D1] 发布 `@xue160709/omni-ui-core` / `@xue160709/omni-ui-react` alpha 版到 npm**
+  - ✅ Quick Start 第一步 `npm install @xue160709/omni-ui-react` 可执行
 - [x] **[P1][D2] 最小示例可独立运行**
   - `examples/react-vite-minimal` 纳入根 workspaces；补 `dev` 脚本（vite）
   - ✅ 克隆仓库后 `npm i && npm -w examples/react-vite-minimal run dev` 可预览
 - [x] **[P1][B7] 提供官方 Web Speech 适配器**
-  - 将 `apps/demo-todo` 中的 SpeechRecognition 实现下沉为 `createWebSpeechAdapter()`（建议入口 `@omni-ui/react/voice-web`）
+  - 将 `apps/demo-todo` 中的 SpeechRecognition 实现下沉为 `createWebSpeechAdapter()`（建议入口 `@xue160709/omni-ui-react/voice-web`）
   - 包含：浏览器兼容检测（含 Safari 前缀）、麦克风权限拒绝分类（映射 `OMNI_VOICE_*` 错误码）、识别错误自动重启策略、continuous/interimResults 配置
   - ✅ demo-todo 改为消费官方适配器；voice 指南更新
 

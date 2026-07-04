@@ -12,7 +12,7 @@ import {
   NavigationMenuViewport,
   navigationMenuTriggerStyle,
 } from "@/components/ui/navigation-menu"
-import { useInteractionNode, type InteractionHint } from "@omni-ui/react"
+import { useInteractionNode, type InteractionHint } from "@xue160709/omni-ui-react"
 import { composeRefs } from "./utils"
 
 type MultimodalNavigationMenuTriggerProps = React.ComponentProps<typeof ShadcnNavigationMenuTrigger> & {

@@ -7,7 +7,7 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert"
-import { MultimodalGroup, type InteractionHint } from "@omni-ui/react"
+import { MultimodalGroup, type InteractionHint } from "@xue160709/omni-ui-react"
 import { resolveInteractionAliases, resolveInteractionLabel } from "./utils"
 
 type MultimodalAlertProps = React.ComponentProps<typeof ShadcnAlert> & {

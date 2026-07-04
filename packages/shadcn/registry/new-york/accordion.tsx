@@ -11,7 +11,7 @@ import {
   MultimodalGroup,
   useInteractionNode,
   type InteractionHint,
-} from "@omni-ui/react"
+} from "@xue160709/omni-ui-react"
 import { composeRefs, resolveInteractionAliases, resolveInteractionLabel } from "./utils"
 
 type MultimodalAccordionTriggerProps = React.ComponentProps<typeof ShadcnAccordionTrigger> & {

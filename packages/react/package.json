@@ -1,5 +1,5 @@
 {
-  "name": "@omni-ui/react",
+  "name": "@xue160709/omni-ui-react",
   "version": "0.1.0",
   "description": "React runtime for OmniUI.",
   "type": "module",
@@ -23,7 +23,7 @@
     "react-dom": "^18.0.0 || ^19.0.0"
   },
   "dependencies": {
-    "@omni-ui/core": "0.1.0"
+    "@xue160709/omni-ui-core": "0.1.0"
   },
   "exports": {
     ".": {

@@ -7,7 +7,7 @@ This guide mirrors [`examples/react-vite-minimal`](../../examples/react-vite-min
 For published builds:
 
 ```bash
-npm install @omni-ui/react
+npm install @xue160709/omni-ui-react
 ```
 
 This repository is still alpha. If a package is not published in your npm environment yet, use the repository workflow:
@@ -22,15 +22,15 @@ npm run verify:package-consumer
 OmniUI base styles are explicit. Import them once from your app entry:
 
 ```tsx
-import "@omni-ui/react/styles.css"
+import "@xue160709/omni-ui-react/styles.css"
 ```
 
-`@omni-ui/react` does not import CSS from its root entry.
+`@xue160709/omni-ui-react` does not import CSS from its root entry.
 
 ## 3. Define a Local Action
 
 ```tsx
-import { defineAction } from "@omni-ui/react"
+import { defineAction } from "@xue160709/omni-ui-react"
 
 const completeTodo = defineAction<{ todoId: string }>({
   id: "todo.complete",
@@ -71,7 +71,7 @@ const completeTodo = defineAction({
 ## 4. Add a Local Rule
 
 ```tsx
-import { defineMultimodalConfig } from "@omni-ui/react"
+import { defineMultimodalConfig } from "@xue160709/omni-ui-react"
 
 const config = defineMultimodalConfig({
   rules: [
@@ -90,7 +90,7 @@ Configured rules run locally before optional external resolvers.
 ## 5. Mount the Runtime
 
 ```tsx
-import { MultimodalProvider } from "@omni-ui/react"
+import { MultimodalProvider } from "@xue160709/omni-ui-react"
 
 export function App() {
   return (
@@ -104,7 +104,7 @@ export function App() {
 ## 6. Bind the Executor
 
 ```tsx
-import { useActionExecutor } from "@omni-ui/react"
+import { useActionExecutor } from "@xue160709/omni-ui-react"
 
 function TodoPage() {
   const [todos, setTodos] = React.useState([
@@ -130,7 +130,7 @@ Executors should return structured results such as `{ status: "changed" }`. Retu
 ## 7. Mark the Page and Entities
 
 ```tsx
-import { CommandInput, MultimodalGroup, MultimodalPage } from "@omni-ui/react"
+import { CommandInput, MultimodalGroup, MultimodalPage } from "@xue160709/omni-ui-react"
 
 function TodoList({ todos }: { todos: Array<{ id: string; title: string; completed: boolean }> }) {
   return (

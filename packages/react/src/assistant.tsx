@@ -16,7 +16,7 @@ import {
   type LocalInteractionReplyOptions,
   type ModelActionPolicy,
   type ResolvedInteraction,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 import * as React from "react"
 import { useInteractionApi, type InteractionApi } from "./runtime"
 

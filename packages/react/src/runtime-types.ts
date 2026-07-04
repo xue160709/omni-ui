@@ -15,7 +15,7 @@ import type {
   OmniError,
   ResolvedInteraction,
   VoiceInput,
-} from "@omni-ui/core/advanced"
+} from "@xue160709/omni-ui-core/advanced"
 
 export type RegisteredNode = {
   id: string
@@ -112,7 +112,7 @@ export type RuntimeContextValue = {
     text: string,
     options?: InteractionSubmitOptions
   ) => Promise<InteractionSubmitResult>
-  recordEvent: (event: import("@omni-ui/core/advanced").InteractionEventInput) => void
+  recordEvent: (event: import("@xue160709/omni-ui-core/advanced").InteractionEventInput) => void
   setSemanticFocus: (objectId: string, options?: { ttlMs?: number; confidence?: number }) => void
   invalidateSnapshot: (reason?: string) => void
   registerNode: (node: RegisteredNode) => () => void

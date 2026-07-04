@@ -4,7 +4,7 @@ OmniUI keeps the Day-1 integration surface on package root entries. Symbols list
 
 Low-level runtime modules remain available from `./advanced` for framework adapters, experiments, and migration work. Advanced exports can change during the alpha series when the root interface stays compatible.
 
-## `@omni-ui/react`
+## `@xue160709/omni-ui-react`
 
 Core React integration:
 
@@ -46,20 +46,20 @@ Configuration and action helpers re-exported from core:
 
 Common public types include action, resolver, assistant policy, manifest, object, route, voice, validation, and submit-result types used by the functions above.
 
-## `@omni-ui/react/voice-web`
+## `@xue160709/omni-ui-react/voice-web`
 
 - `createWebSpeechAdapter`
 - `WebSpeechAdapter`
 - `WebSpeechAdapterOptions`
 
-## `@omni-ui/react/devtools`
+## `@xue160709/omni-ui-react/devtools`
 
 - `OmniDevTools`
 - `exportSanitizedInteractionTrace`
 - `diagnoseInteractionTurn`
 - `countIllegalTurnTransitions`
 
-## `@omni-ui/core`
+## `@xue160709/omni-ui-core`
 
 Core is public for non-React adapters, server resolvers, and policy tooling. The root entry exports:
 
@@ -78,7 +78,7 @@ Core is public for non-React adapters, server resolvers, and policy tooling. The
 
 Use these only when building an adapter or extending the runtime itself:
 
-- `@omni-ui/core/advanced`
-- `@omni-ui/react/advanced`
+- `@xue160709/omni-ui-core/advanced`
+- `@xue160709/omni-ui-react/advanced`
 
 These entries expose implementation-level modules such as dispatcher, fusion, snapshots, turn store, traces, and low-level runtime hooks. They are intentionally a deeper seam with less semver stability during alpha releases.

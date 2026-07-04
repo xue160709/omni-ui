@@ -1,5 +1,5 @@
 {
-  "name": "@omni-ui/core",
+  "name": "@xue160709/omni-ui-core",
   "version": "0.1.0",
   "description": "Framework-agnostic primitives for OmniUI.",
   "type": "module",
