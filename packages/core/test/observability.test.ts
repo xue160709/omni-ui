@@ -5,7 +5,7 @@ import {
   transitionTurn,
   type SnapshotAnchor,
   type TextInput,
-} from "../src"
+} from "../src/advanced"
 
 const anchor: SnapshotAnchor = {
   snapshotId: "snapshot_1",

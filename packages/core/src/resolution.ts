@@ -1,9 +1,15 @@
-import { rankInteractionCandidates, type FusionRankerResult } from "./fusion"
+import {
+  defaultFusionWeights,
+  rankInteractionCandidates,
+  type FusionRankerOptions,
+  type FusionRankerResult,
+} from "./fusion"
 import type {
   IntentResolver,
   IntentResolverContext,
   InteractionSnapshot,
   ResolvedInteraction,
+  ResolverKind,
   ResolverMode,
 } from "./types"
 import type {
@@ -77,6 +83,7 @@ export type IntentResolverOutput =
 
 export type IntentResolverV2 = {
   id: string
+  kind?: ResolverKind
   resolve(
     context: IntentResolverContext
   ): IntentResolverOutput | Promise<IntentResolverOutput>
@@ -85,23 +92,98 @@ export type IntentResolverV2 = {
 export function adaptLegacyIntentResolver(resolver: IntentResolver): IntentResolverV2 {
   return {
     id: resolver.id,
+    kind: resolver.kind,
     async resolve(context) {
-      const raw = await resolver.resolve(context)
+      const voiceAlternatives = getVoiceResolutionAlternatives(context.voiceInput)
+      if (voiceAlternatives.length > 1) {
+        const hypotheses: SemanticIntentHypothesis[] = []
+        let fallbackResolution: ResolvedInteraction | undefined
+
+        for (const alternative of voiceAlternatives) {
+          if (context.signal?.aborted) break
+          const raw = await resolver.resolve({
+            ...context,
+            utterance: alternative.text,
+            voiceInput: context.voiceInput
+              ? {
+                  ...context.voiceInput,
+                  text: alternative.text,
+                  confidence: alternative.confidence ?? context.voiceInput.confidence,
+                }
+              : undefined,
+          })
+          const resolutions = (Array.isArray(raw) ? raw : [raw]).map((resolution) =>
+            adjustVoiceAlternativeResolution(resolution, context.voiceInput, alternative)
+          )
+
+          for (const resolution of resolutions) {
+            fallbackResolution = chooseVoiceFallbackResolution(fallbackResolution, resolution)
+            hypotheses.push(
+              ...resolvedInteractionToHypotheses(
+                resolution,
+                resolution.resolverId ?? resolver.id,
+                context.snapshot,
+                inferResolverKind(resolver)
+              )
+            )
+          }
+        }
+
+        if (hypotheses.length > 0) {
+          return {
+            kind: "hypotheses",
+            resolverId: resolver.id,
+            hypotheses,
+          }
+        }
+
+        return {
+          kind: "legacy_resolution",
+          resolverId: fallbackResolution?.resolverId ?? resolver.id,
+          resolution:
+            fallbackResolution ?? {
+              status: "not_found",
+              utterance: context.voiceInput?.text ?? context.utterance,
+              confidence: 0,
+              reason: "No voice alternative resolved.",
+              resolverId: resolver.id,
+            },
+        }
+      }
+
+      const raw = await resolver.resolve(
+        context.voiceInput
+          ? {
+              ...context,
+              voiceInput: {
+                ...context.voiceInput,
+                text: context.utterance,
+              },
+            }
+          : context
+      )
       if (Array.isArray(raw)) {
         return {
           kind: "hypotheses",
           resolverId: resolver.id,
           hypotheses: raw.flatMap((resolution, index) =>
             resolvedInteractionToHypotheses(
-              resolution,
+              adjustVoiceAlternativeResolution(resolution, context.voiceInput, {
+                text: context.utterance,
+                confidence: context.voiceInput?.confidence,
+              }),
               resolution.resolverId ?? `${resolver.id}:${index + 1}`,
-              context.snapshot
+              context.snapshot,
+              inferResolverKind(resolver)
             )
           ),
         }
       }
 
-      const resolution = raw
+      const resolution = adjustVoiceAlternativeResolution(raw, context.voiceInput, {
+        text: context.utterance,
+        confidence: context.voiceInput?.confidence,
+      })
       return {
         kind: "legacy_resolution",
         resolverId: resolution.resolverId ?? resolver.id,
@@ -109,6 +191,70 @@ export function adaptLegacyIntentResolver(resolver: IntentResolver): IntentResol
       }
     },
   }
+}
+
+type VoiceResolutionAlternative = {
+  text: string
+  confidence?: number
+}
+
+function getVoiceResolutionAlternatives(
+  input: IntentResolverContext["voiceInput"]
+): VoiceResolutionAlternative[] {
+  if (!input) return []
+  const seen = new Set<string>()
+  return [
+    { text: input.text, confidence: input.confidence },
+    ...(input.nBest ?? []),
+  ]
+    .map((alternative) => ({
+      text: alternative.text.trim(),
+      confidence: alternative.confidence,
+    }))
+    .filter((alternative) => {
+      if (!alternative.text || seen.has(alternative.text)) return false
+      seen.add(alternative.text)
+      return true
+    })
+}
+
+function adjustVoiceAlternativeResolution(
+  resolution: ResolvedInteraction,
+  input: IntentResolverContext["voiceInput"],
+  alternative: VoiceResolutionAlternative
+): ResolvedInteraction {
+  if (!input) return resolution
+  const confidenceScale = alternative.confidence ?? input.confidence ?? 1
+  const reason =
+    alternative.text === input.text
+      ? resolution.reason
+      : [
+          resolution.reason,
+          `asr_alternative:${alternative.text}`,
+        ]
+          .filter(Boolean)
+          .join(";")
+
+  return {
+    ...resolution,
+    utterance: input.text,
+    confidence: clamp01(resolution.confidence * confidenceScale),
+    targetCandidates: resolution.targetCandidates?.map((candidate) => ({
+      ...candidate,
+      confidence: clamp01(candidate.confidence * confidenceScale),
+    })),
+    reason,
+  }
+}
+
+function chooseVoiceFallbackResolution(
+  current: ResolvedInteraction | undefined,
+  next: ResolvedInteraction
+): ResolvedInteraction {
+  if (!current) return next
+  if (next.status === "resolved" && current.status !== "resolved") return next
+  if (next.status === current.status && next.confidence > current.confidence) return next
+  return current
 }
 
 export async function resolveInteractionTurn(input: {
@@ -119,6 +265,7 @@ export async function resolveInteractionTurn(input: {
   mode?: ResolverMode
   signal?: AbortSignal
   now?: number
+  fusion?: FusionRankerOptions
 }): Promise<ResolutionBundle> {
   if (input.signal?.aborted) throw new Error("Resolution was aborted.")
   if (input.turn.contextEpoch !== input.contextEpoch) throw new Error("Turn context epoch changed.")
@@ -134,12 +281,16 @@ export async function resolveInteractionTurn(input: {
     snapshot: input.snapshot,
     input: input.turn.input,
     now: startedAt,
+    timing: {
+      beforeMs: input.fusion?.weights?.eventWindowBeforeMs ?? defaultFusionWeights.eventWindowBeforeMs,
+      afterMs: input.fusion?.weights?.eventWindowAfterMs ?? defaultFusionWeights.eventWindowAfterMs,
+    },
   })
 
   for (const resolver of orderResolvers(input.resolvers, input.mode)) {
     if (input.signal?.aborted) throw new Error("Resolution was aborted.")
     if (shouldSkipResolver(resolver, input.mode)) continue
-    if (shouldShortCircuitResolverGroup(resolver, input.mode, fusionContext, hypotheses)) {
+    if (shouldShortCircuitResolverGroup(resolver, input.mode, fusionContext, hypotheses, input.fusion)) {
       break
     }
 
@@ -157,13 +308,22 @@ export async function resolveInteractionTurn(input: {
     } else {
       legacyResolution = output.resolution
       hypotheses.push(
-        ...resolvedInteractionToHypotheses(output.resolution, output.resolverId, input.snapshot)
+        ...resolvedInteractionToHypotheses(
+          output.resolution,
+          output.resolverId,
+          input.snapshot,
+          inferResolverKind(resolver)
+        )
       )
     }
   }
 
-  const mergedHypotheses = mergeDuplicateHypotheses(hypotheses)
-  const ranked = rankInteractionCandidates(fusionContext, mergedHypotheses)
+  const modeAdjustedHypotheses = applyResolverModeHypothesisPolicy(
+    hypotheses,
+    input.mode
+  )
+  const mergedHypotheses = mergeDuplicateHypotheses(modeAdjustedHypotheses)
+  const ranked = rankInteractionCandidates(fusionContext, mergedHypotheses, input.fusion)
   const fusion = toFusionOutcome(ranked)
   const completedAt = Date.now()
 
@@ -258,7 +418,8 @@ function normalizeHypotheses(
 function resolvedInteractionToHypotheses(
   resolution: ResolvedInteraction,
   resolverId: string,
-  snapshot?: InteractionSnapshot
+  snapshot?: InteractionSnapshot,
+  resolverKind?: ResolverKind
 ): SemanticIntentHypothesis[] {
   if (resolution.status !== "resolved" && resolution.status !== "needs_clarification") {
     return []
@@ -292,7 +453,7 @@ function resolvedInteractionToHypotheses(
   return references.map((reference, index) => ({
     id: `${resolverId}:legacy:${index + 1}`,
     resolverId,
-    source: isModelResolverId(resolverId) ? "llm" : "rule",
+    source: resolverKind === "model" ? "llm" : "rule",
     intent: resolution.intent ?? resolution.actionId ?? resolution.primitiveAction ?? "unknown",
     actionHint: reference.actionHint,
     targetReference: reference.targetReference,
@@ -317,6 +478,19 @@ function mergeDuplicateHypotheses(
     if (!existing || hypothesis.confidence > existing.confidence) byKey.set(key, hypothesis)
   }
   return [...byKey.values()]
+}
+
+function applyResolverModeHypothesisPolicy(
+  hypotheses: SemanticIntentHypothesis[],
+  mode: ResolverMode = "rule-first"
+): SemanticIntentHypothesis[] {
+  if (mode !== "rule-first") return hypotheses
+  const modelFallbackReady = hypotheses.some(
+    (hypothesis) => hypothesis.source === "llm" && hypothesis.confidence >= 0.7
+  )
+  return modelFallbackReady
+    ? hypotheses.filter((hypothesis) => hypothesis.source === "llm")
+    : hypotheses
 }
 
 function inferLegacyActionHint(
@@ -379,42 +553,72 @@ function shouldSkipResolver(
   resolver: IntentResolverV2,
   mode: ResolverMode = "rule-first"
 ): boolean {
-  return mode === "rule-only" && isModelResolverId(resolver.id)
+  return mode === "rule-only" && inferResolverKind(resolver) === "model"
 }
 
 function shouldShortCircuitResolverGroup(
   resolver: IntentResolverV2,
   mode: ResolverMode = "rule-first",
   fusionContext: FusionContext,
-  hypotheses: SemanticIntentHypothesis[]
+  hypotheses: SemanticIntentHypothesis[],
+  fusion?: FusionRankerOptions
 ): boolean {
   if (!hypotheses.length) return false
-  const modelResolver = isModelResolverId(resolver.id)
+  const modelResolver = inferResolverKind(resolver) === "model"
   if (mode === "rule-first" && modelResolver) {
-    return hasReadyFusion(fusionContext, hypotheses)
+    return hasReadyFusion(fusionContext, hypotheses, fusion, 0.8)
   }
   if (mode === "llm-first" && !modelResolver) {
-    return hasReadyFusion(fusionContext, hypotheses)
+    return hasReadyFusion(fusionContext, hypotheses, fusion, 0.7)
   }
   return false
 }
 
 function hasReadyFusion(
   fusionContext: FusionContext,
-  hypotheses: SemanticIntentHypothesis[]
+  hypotheses: SemanticIntentHypothesis[],
+  fusion?: FusionRankerOptions,
+  minimumHypothesisConfidence = 0
 ): boolean {
-  return rankInteractionCandidates(
+  const mergedHypotheses = mergeDuplicateHypotheses(hypotheses)
+  const result = rankInteractionCandidates(
     fusionContext,
-    mergeDuplicateHypotheses(hypotheses)
-  ).status === "ready"
+    mergedHypotheses,
+    fusion
+  )
+  if (result.status !== "ready") return false
+  const decisionHypothesis = mergedHypotheses.find(
+    (hypothesis) => hypothesis.id === result.decision.hypothesisId
+  )
+  return (decisionHypothesis?.confidence ?? 0) >= minimumHypothesisConfidence
 }
 
 function modelSort(resolver: IntentResolverV2): number {
-  return isModelResolverId(resolver.id) ? 1 : 0
+  return inferResolverKind(resolver) === "model" ? 1 : 0
 }
 
-function isModelResolverId(id: string): boolean {
+const warnedResolverKindFallbackIds = new Set<string>()
+
+function inferResolverKind(resolver: Pick<IntentResolverV2, "id" | "kind">): ResolverKind {
+  if (resolver.kind) return resolver.kind
+  if (matchesModelResolverId(resolver.id)) {
+    warnResolverKindFallback(resolver.id)
+    return "model"
+  }
+  return "rule"
+}
+
+function matchesModelResolverId(id: string): boolean {
   return /llm|model|openai|anthropic|assistant/i.test(id)
+}
+
+function warnResolverKindFallback(id: string): void {
+  if (warnedResolverKindFallbackIds.has(id)) return
+  warnedResolverKindFallbackIds.add(id)
+  console.warn(
+    `[omni-ui] Resolver "${id}" was inferred as kind "model" from its id. ` +
+      `Set resolver.kind explicitly to "rule" or "model".`
+  )
 }
 
 function clamp01(value: number): number {

@@ -6,7 +6,7 @@ import {
   type ActionPayload,
   type ExecuteScope,
   type InteractionObject,
-} from "@omni-ui/core"
+} from "@omni-ui/core/advanced"
 import * as React from "react"
 import { useInteractionActions, useInteractionManifest, useInteractionObjects } from "./runtime"
 
@@ -62,6 +62,7 @@ export function useInteractionRoutes<TRoute = unknown>(
         label: route.label,
         aliases: route.aliases,
         source: "registered_route",
+        actions: [actionId],
         state: {
           routeId: route.id,
           path: route.path,
@@ -69,7 +70,7 @@ export function useInteractionRoutes<TRoute = unknown>(
           ...(route.state ?? {}),
         },
       })),
-    [options.routes, role]
+    [actionId, options.routes, role]
   )
 
   const routesRef = React.useRef(options.routes)
@@ -109,6 +110,7 @@ export function useInteractionRoutes<TRoute = unknown>(
         executeScope,
         modelCallable: true,
         risk: "low" as const,
+        stalePolicy: { mode: "revalidate" as const },
         // 中文：从被命中的 route object 提取业务路由参数，交给应用的 execute 回调。
         // English: Reads route params from the matched route object before invoking the app's execute callback.
         paramsFrom: ({ target }: ActionContext) => ({
@@ -178,6 +180,7 @@ export function useInteractionNavigationHistory(
         executeScope,
         modelCallable: true,
         risk: "low" as const,
+        stalePolicy: { mode: "revalidate" as const },
         availableWhen: (context: ActionContext) =>
           resolveNavigationHistoryAvailability(
             optionsRef.current.canGoBack,
@@ -189,6 +192,7 @@ export function useInteractionNavigationHistory(
         executeScope,
         modelCallable: true,
         risk: "low" as const,
+        stalePolicy: { mode: "revalidate" as const },
         availableWhen: (context: ActionContext) =>
           resolveNavigationHistoryAvailability(
             optionsRef.current.canGoForward,

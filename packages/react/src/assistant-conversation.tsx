@@ -1,4 +1,4 @@
-import type { CommandEnvelope, DispatchResult, InteractionSubmitResult } from "@omni-ui/core"
+import type { CommandEnvelope, DispatchResult, InteractionSubmitResult } from "@omni-ui/core/advanced"
 import * as React from "react"
 import {
   useInteractionAssistant,
@@ -51,6 +51,8 @@ export type UseAssistantConversationOptions = {
   loadingMessage?: string
   confirmingMessage?: string
   canceledMessage?: string
+  expiredConfirmationMessage?: string
+  pendingConfirmationTtlMs?: number
   missingModelMessage?: string
   emptyModelMessage?: string
   formatPendingAction?: (action: PendingAssistantModelAction) => string
@@ -143,6 +145,25 @@ export function useAssistantConversation(
       if (!pendingModelAction || status === "sending") return
 
       const pending = pendingModelAction
+
+      if (pending.expiresAt <= Date.now()) {
+        setPendingModelAction(null)
+        interaction.cancelTurn(pending.turnId, "assistant conversation confirmation expired")
+        setMessages((current) => [
+          ...current,
+          createMessage({ role: "user", content: message }),
+          createMessage({
+            role: "assistant",
+            content:
+              optionsRef.current.expiredConfirmationMessage ??
+              "This pending action expired. Please ask again.",
+            state: "error",
+          }),
+        ])
+        setDraft("")
+        setStatus("error")
+        return
+      }
 
       try {
         const dispatch = await interaction.confirmTurn(pending.turnId)
@@ -286,7 +307,12 @@ export function useAssistantConversation(
       try {
         const content = (await callModel(apiMessages)).trim()
         const modelInteraction = await assistant.trySubmitModelReply(content, trimmed)
-        const pendingAction = createPendingModelAction(content, trimmed, modelInteraction.result)
+        const pendingAction = createPendingModelAction(
+          content,
+          trimmed,
+          modelInteraction.result,
+          optionsRef.current.pendingConfirmationTtlMs
+        )
         const nextState = pendingAction
           ? "ready"
           : modelInteraction.reply?.state === "error"
@@ -360,7 +386,8 @@ export function useAssistantConversation(
 function createPendingModelAction(
   content: string,
   utterance: string,
-  result?: InteractionSubmitResult
+  result?: InteractionSubmitResult,
+  ttlMs = 30_000
 ): PendingAssistantModelAction | null {
   if (!result?.validation || result.validation.ok) return null
   if (result.validation.code !== "confirmation_required") return null
@@ -379,7 +406,7 @@ function createPendingModelAction(
       targetLabel: result.target?.label,
       parameterSummary: summarizeCommandParams(result.pendingCommand.params),
     },
-    expiresAt: Date.now() + 30_000,
+    expiresAt: Date.now() + ttlMs,
     content,
     utterance,
     actionId,

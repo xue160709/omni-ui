@@ -3,7 +3,6 @@ import type {
   InteractionObject,
   InteractionSnapshot,
   PrimitiveAction,
-  ResolvedInteraction,
 } from "./types"
 
 // 中文：本地规则 target 描述“从匹配文本里拿哪个槽位，并到 snapshot 的哪类对象里找”。
@@ -65,6 +64,7 @@ export function createConfiguredRuleResolver(
 ): IntentResolver {
   return {
     id: options.id ?? "configured-rule",
+    kind: "rule",
     resolve({ utterance, snapshot }) {
       for (const rule of options.rules) {
         const match = matchRulePatterns(utterance, rule.patterns)

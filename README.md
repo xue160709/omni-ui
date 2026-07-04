@@ -90,6 +90,10 @@ const completeTodo = defineAction<{ todoId: string }>({
   },
 })
 
+// If your app already uses Zod or another Standard Schema-compatible validator,
+// `paramsSchema` can be the schema itself, for example:
+// paramsSchema: z.object({ todoId: z.string() })
+
 const config = defineMultimodalConfig({
   rules: [
     {
@@ -175,6 +179,7 @@ External resolvers can propose candidate commands, but local validation, policy,
 - [Quick Start](docs/getting-started/quick-start.md)
 - [Chinese Quick Start](docs/getting-started/quick-start.zh-CN.md)
 - [Concepts](docs/concepts/index.md)
+- [Public API](docs/reference/public-api.md)
 - [DevTools](docs/guides/devtools.md)
 - [Error Codes](docs/troubleshooting/error-codes.md)
 - [Security and Model Keys](docs/architecture/security.md)

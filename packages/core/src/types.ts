@@ -340,6 +340,8 @@ export type ResolvedInteraction = {
   resolverId?: string
 }
 
+export type ResolverKind = "rule" | "model"
+
 export type IntentResolverContext = {
   utterance: string
   snapshot: InteractionSnapshot
@@ -351,6 +353,7 @@ export type IntentResolverContext = {
 
 export type IntentResolver = {
   id: string
+  kind?: ResolverKind
   resolve: (context: IntentResolverContext) => ResolvedInteraction | ResolvedInteraction[] | Promise<ResolvedInteraction | ResolvedInteraction[]>
 }
 

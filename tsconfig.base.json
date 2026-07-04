@@ -8,6 +8,7 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "strict": true,
+    "noUnusedLocals": true,
     "forceConsistentCasingInFileNames": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -18,7 +19,11 @@
     "baseUrl": ".",
     "paths": {
       "@omni-ui/core": ["packages/core/src/index.ts"],
-      "@omni-ui/react": ["packages/react/src/index.ts"]
+      "@omni-ui/core/advanced": ["packages/core/src/advanced.ts"],
+      "@omni-ui/react": ["packages/react/src/index.ts"],
+      "@omni-ui/react/advanced": ["packages/react/src/advanced.ts"],
+      "@omni-ui/react/devtools": ["packages/react/src/devtools.tsx"],
+      "@omni-ui/react/voice-web": ["packages/react/src/voice-web.ts"]
     }
   }
 }

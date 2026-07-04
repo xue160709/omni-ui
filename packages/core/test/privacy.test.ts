@@ -4,7 +4,7 @@ import {
   projectSnapshotForModel,
   redactInteractionEvent,
   redactInteractionState,
-} from "../src"
+} from "../src/advanced"
 
 describe("model snapshot privacy projection", () => {
   it("filters actions through modelCallable and allowlist", () => {

@@ -53,6 +53,9 @@ const completeTodo = defineAction<{ todoId: string }>({
   },
 })
 
+// Zod and Standard Schema-compatible validators can be passed directly:
+// paramsSchema: z.object({ todoId: z.string() })
+
 const config = defineMultimodalConfig({
   rules: [
     {

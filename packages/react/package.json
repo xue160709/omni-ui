@@ -46,13 +46,17 @@
       "types": "./dist/testing.d.ts",
       "import": "./dist/testing.js"
     },
+    "./voice-web": {
+      "types": "./dist/voice-web.d.ts",
+      "import": "./dist/voice-web.js"
+    },
     "./styles": "./dist/styles.css",
     "./styles.css": "./dist/styles.css"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && cp src/styles.css dist/styles.css",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node ../../scripts/fix-esm-extensions.mjs dist && cp src/styles.css dist/styles.css",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   }

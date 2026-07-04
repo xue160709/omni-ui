@@ -9,7 +9,6 @@ import {
   type ConfirmationGrant,
   type DispatchPhaseEvent,
   type DispatchResult,
-  type InteractionDecision,
   type InteractionEventType,
   type InteractionResolutionResult,
   type InteractionSnapshot,
@@ -19,7 +18,7 @@ import {
   type OmniError,
   type ResolvedInteraction,
   type UnifiedFocus,
-} from "@omni-ui/core"
+} from "@omni-ui/core/advanced"
 
 export type ResolutionProvenance = NonNullable<ResolvedInteraction["provenance"]>
 
@@ -53,17 +52,20 @@ export function resolutionFromTurnDecision(
 ): ResolvedInteraction | undefined {
   if (turn.status !== "ready" || !turn.decision) return undefined
   const resolverIds = turn.hypotheses.map((hypothesis) => hypothesis.resolverId)
+  const decisionHypothesis = turn.hypotheses.find(
+    (hypothesis) => hypothesis.id === turn.decision?.hypothesisId
+  )
   return {
     status: "resolved",
     utterance: turn.input.text,
-    intent: turn.hypotheses.find((hypothesis) => hypothesis.id === turn.decision?.hypothesisId)?.intent,
+    intent: decisionHypothesis?.intent,
     targetId: turn.decision.targetId,
     actionId: turn.decision.actionId,
     primitiveAction: turn.decision.primitiveAction,
     params: turn.decision.params,
     confidence: turn.decision.score,
     reason: "turn_decision",
-    resolverId: resolverIds[0] ?? "turn",
+    resolverId: decisionHypothesis?.resolverId ?? resolverIds[0] ?? "turn",
     provenance: {
       turnId: turn.id,
       anchor: turn.anchor,
@@ -140,7 +142,7 @@ export function toInteractionSubmitResult(input: {
   dispatchResult: DispatchResult
   pendingCommand?: CommandEnvelope
   execution: NonNullable<InteractionSubmitResult["execution"]>
-  target?: import("@omni-ui/core").InteractionObject
+  target?: import("@omni-ui/core/advanced").InteractionObject
   action?: ActionPayload
 }): InteractionSubmitResult {
   const { baseResult, dispatchResult, pendingCommand, execution, target, action } = input

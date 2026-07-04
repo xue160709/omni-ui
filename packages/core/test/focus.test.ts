@@ -4,7 +4,7 @@ import {
   createUnifiedFocus,
   reduceFocusEvent,
   setSemanticFocus,
-} from "../src"
+} from "../src/advanced"
 
 describe("unified focus reducer", () => {
   it("uses business objects for semantic focus and keeps input focus separate", () => {

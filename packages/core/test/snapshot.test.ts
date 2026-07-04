@@ -5,7 +5,7 @@ import {
   createLlmSnapshotContext,
   LLM_RESOLVER_SCHEMA,
   type RegisteredActionSpec,
-} from "../src"
+} from "../src/advanced"
 
 describe("snapshot context", () => {
   it("creates an LLM-safe snapshot context without executable action fields", () => {

@@ -3,7 +3,7 @@ import {
   createInteractionTurn,
   type SnapshotAnchor,
   type TextInput,
-} from "../src"
+} from "../src/advanced"
 import { createInteractionTurnStore } from "../src/advanced"
 
 const anchor: SnapshotAnchor = {

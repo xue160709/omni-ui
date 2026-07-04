@@ -6,7 +6,7 @@ import {
   resolveUtterance,
   validateActionRequest,
   type RegisteredActionSpec,
-} from "../src"
+} from "../src/advanced"
 
 describe("action registry", () => {
   it("attaches available domain actions and maps params without eval", () => {

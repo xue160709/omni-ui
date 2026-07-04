@@ -250,7 +250,7 @@ export type TurnEvent =
   | (TurnEventPayload & { type: "turn.expired"; status: "expired" })
 
 const allowedTransitions: Record<InteractionTurnStatus, readonly InteractionTurnStatus[]> = {
-  created: ["listening", "resolving", "cancelled"],
+  created: ["listening", "resolving", "cancelled", "superseded", "expired"],
   listening: ["listening", "resolving", "cancelled", "superseded", "expired"],
   resolving: [
     "needs_clarification",

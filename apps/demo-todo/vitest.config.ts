@@ -15,6 +15,14 @@ export default defineConfig({
             replacement: path.resolve(__dirname, "../../packages/react/src/styles.css"),
           },
           {
+            find: "@omni-ui/react/voice-web",
+            replacement: path.resolve(__dirname, "../../packages/react/src/voice-web.ts"),
+          },
+          {
+            find: "@omni-ui/core/advanced",
+            replacement: path.resolve(__dirname, "../../packages/core/src/advanced.ts"),
+          },
+          {
             find: "@omni-ui/core",
             replacement: path.resolve(__dirname, "../../packages/core/src/index.ts"),
           },

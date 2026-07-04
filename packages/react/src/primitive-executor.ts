@@ -1,4 +1,4 @@
-import type { ActionExecutionResult, PrimitiveAction } from "@omni-ui/core"
+import type { ActionExecutionResult, PrimitiveAction } from "@omni-ui/core/advanced"
 import { applyPrimitiveAction, inferPrimitiveActions } from "./dom"
 
 export type PrimitiveExecutionResult = ActionExecutionResult

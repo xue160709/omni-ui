@@ -14,6 +14,7 @@ import {
   type LocalInteractionReplyContext,
   type RuntimeSchema,
 } from "@omni-ui/react"
+import { createWebSpeechAdapter } from "@omni-ui/react/voice-web"
 import * as React from "react"
 import {
   assistantLocalFastPathPolicy,
@@ -155,23 +156,6 @@ type SiliconFlowResponse = {
   }>
   error?: string | { message?: string }
   message?: string
-}
-
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
-
-type SpeechRecognitionLike = {
-  lang: string
-  continuous: boolean
-  interimResults: boolean
-  start: () => void
-  stop: () => void
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null
-  onerror: (() => void) | null
-  onend: (() => void) | null
-}
-
-type SpeechRecognitionEventLike = {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>
 }
 
 const chatModel = "MiniMaxAI/MiniMax-M2.5"
@@ -1843,17 +1827,38 @@ function FloatingChatbot(props: {
     },
   })
   const [isListening, setIsListening] = React.useState(false)
-  const recognitionRef = React.useRef<SpeechRecognitionLike | null>(null)
+  const speechAdapter = React.useMemo(
+    () =>
+      createWebSpeechAdapter({
+        lang: "zh-CN",
+        continuous: false,
+        interimResults: false,
+        autoRestart: false,
+        onError: () => setIsListening(false),
+      }),
+    []
+  )
   const chatLogRef = React.useRef<HTMLDivElement | null>(null)
 
   React.useEffect(() => {
     chatLogRef.current?.scrollTo?.({ top: chatLogRef.current.scrollHeight, behavior: "smooth" })
   }, [conversation.messages, props.open])
 
-  function startSpeechInput() {
-    const Recognition = getSpeechRecognition()
+  React.useEffect(
+    () =>
+      speechAdapter.subscribe((input) => {
+        if (input.kind !== "final") return
+        const transcript = input.text.trim()
+        if (transcript) {
+          conversation.setDraft((current) => (current ? `${current} ${transcript}` : transcript))
+        }
+        setIsListening(false)
+      }),
+    [conversation, speechAdapter]
+  )
 
-    if (!Recognition) {
+  function startSpeechInput() {
+    if (!speechAdapter.isSupported()) {
       conversation.addMessage({
         role: "assistant",
         content: "当前浏览器不支持语音输入。",
@@ -1862,27 +1867,18 @@ function FloatingChatbot(props: {
       return
     }
 
-    recognitionRef.current?.stop()
-    const recognition = new Recognition()
-    recognition.lang = "zh-CN"
-    recognition.continuous = false
-    recognition.interimResults = false
-    recognition.onresult = (event) => {
-      const transcript = Array.from(event.results)
-        .map((result) => result[0]?.transcript ?? "")
-        .join("")
-        .trim()
-      if (transcript) {
-        conversation.setDraft((current) => (current ? `${current} ${transcript}` : transcript))
-      }
-    }
-    recognition.onerror = () => {
-      setIsListening(false)
-    }
-    recognition.onend = () => setIsListening(false)
-    recognitionRef.current = recognition
     setIsListening(true)
-    recognition.start()
+    try {
+      speechAdapter.stop()
+      speechAdapter.start()
+    } catch {
+      setIsListening(false)
+      conversation.addMessage({
+        role: "assistant",
+        content: "当前浏览器不支持语音输入。",
+        state: "error",
+      })
+    }
   }
 
   if (!props.open) return null
@@ -2454,14 +2450,4 @@ function resolveChatError(data: SiliconFlowResponse): string | undefined {
   if (typeof data.error === "string") return data.error
   if (data.error?.message) return data.error.message
   return data.message
-}
-
-function getSpeechRecognition(): SpeechRecognitionConstructor | undefined {
-  const speechWindow = window as Window &
-    typeof globalThis & {
-      SpeechRecognition?: SpeechRecognitionConstructor
-      webkitSpeechRecognition?: SpeechRecognitionConstructor
-    }
-
-  return speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition
 }

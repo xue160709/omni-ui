@@ -1,113 +1,50 @@
 import {
+  legacyResolvedInteractionFromBundle,
+  resolveInteractionTurn,
   transitionTurn,
-  type IntentResolver,
+  type IntentResolverV2,
   type InteractionSnapshot,
   type InteractionTurn,
   type ResolvedInteraction,
   type VoiceInput,
-} from "@omni-ui/core"
-import { resolveCandidate } from "./runtime-resolution"
-
-export async function resolveVoiceCandidate(
-  input: VoiceInput,
-  snapshot: InteractionSnapshot,
-  options: {
-    localResolvers?: IntentResolver[]
-    resolvers?: IntentResolver[]
-    resolverMode: import("@omni-ui/core").ResolverMode
-    signal?: AbortSignal
-    turnId?: string
-  }
-): Promise<ResolvedInteraction> {
-  const alternatives = getVoiceAlternatives(input)
-  let primaryResult: ResolvedInteraction | undefined
-  let bestResolved:
-    | {
-        resolution: ResolvedInteraction
-        score: number
-        transcript: string
-      }
-    | undefined
-  let bestClarification: ResolvedInteraction | undefined
-
-  for (const alternative of alternatives) {
-    if (options.signal?.aborted) {
-      return {
-        status: "unsupported",
-        utterance: input.text,
-        confidence: 0,
-        reason: "Resolver request was aborted.",
-      }
-    }
-
-    const resolution = await resolveCandidate(alternative.text, snapshot, {
-      ...options,
-      voiceInput: {
-        ...input,
-        text: alternative.text,
-        confidence: alternative.confidence ?? input.confidence,
-      },
-      recentEvents: snapshot.recentEvents,
-    })
-    if (!primaryResult) primaryResult = resolution
-
-    const asrConfidence = alternative.confidence ?? input.confidence ?? 1
-    const score = resolution.confidence * asrConfidence
-    if (resolution.status === "resolved" && (!bestResolved || score > bestResolved.score)) {
-      bestResolved = {
-        resolution,
-        score,
-        transcript: alternative.text,
-      }
-    }
-
-    if (resolution.status === "needs_clarification" && !bestClarification) {
-      bestClarification = resolution
-    }
-  }
-
-  if (bestResolved) {
-    return {
-      ...bestResolved.resolution,
-      utterance: input.text,
-      confidence: Math.min(1, bestResolved.score),
-      reason:
-        bestResolved.transcript === input.text
-          ? bestResolved.resolution.reason
-          : [
-              bestResolved.resolution.reason,
-              `asr_alternative:${bestResolved.transcript}`,
-            ]
-              .filter(Boolean)
-              .join(";"),
-    }
-  }
-
-  return bestClarification ?? primaryResult ?? {
-    status: "not_found",
-    utterance: input.text,
-    confidence: 0,
-    reason: "没有 resolver 能识别该语音表达",
-  }
-}
+} from "@omni-ui/core/advanced"
 
 export async function resolvePartialVoicePreview(
   input: VoiceInput,
+  turn: InteractionTurn,
   snapshot: InteractionSnapshot,
   options: {
-    localResolvers?: IntentResolver[]
+    resolvers: IntentResolverV2[]
     signal?: AbortSignal
-    turnId?: string
   }
 ): Promise<ResolvedInteraction> {
-  return resolveCandidate(input.text, snapshot, {
-    localResolvers: options.localResolvers,
-    resolverMode: "rule-only",
+  const bundle = await resolveInteractionTurn({
+    turn,
+    snapshot,
+    contextEpoch: snapshot.contextEpoch,
+    resolvers: options.resolvers,
+    mode: "rule-only",
     signal: options.signal,
-    turnId: options.turnId,
-    voiceInput: input,
-    recentEvents: snapshot.recentEvents,
   })
+  const resolution = legacyResolvedInteractionFromBundle(
+    turn,
+    bundle.fusion,
+    bundle.hypotheses
+  )
+  return {
+    ...resolution,
+    resolverId: bundle.resolverIds[0] ?? resolution.resolverId,
+    provenance: {
+      turnId: turn.id,
+      anchor: turn.anchor,
+      source: {
+        modality: "voice",
+        resolverIds: bundle.resolverIds,
+        modelGenerated: false,
+      },
+      resolvedAt: bundle.completedAt,
+    },
+  }
 }
 
 export function createPartialVoicePreviewTurn(
@@ -223,21 +160,4 @@ export function getPartialVoiceTurnId(
 
 export function voiceSessionKey(input: VoiceInput): string {
   return input.sessionId ? `session:${input.sessionId}` : `partial:${input.startedAt ?? input.receivedAt}`
-}
-
-function getVoiceAlternatives(input: VoiceInput): Array<{ text: string; confidence?: number }> {
-  const seen = new Set<string>()
-  return [
-    { text: input.text, confidence: input.confidence },
-    ...(input.nBest ?? []),
-  ]
-    .map((alternative) => ({
-      text: alternative.text.trim(),
-      confidence: alternative.confidence,
-    }))
-    .filter((alternative) => {
-      if (!alternative.text || seen.has(alternative.text)) return false
-      seen.add(alternative.text)
-      return true
-    })
 }

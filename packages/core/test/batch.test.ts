@@ -6,7 +6,7 @@ import {
   createSnapshotAnchor,
   dispatchBatchCommands,
   type RegisteredActionSpec,
-} from "../src"
+} from "../src/advanced"
 
 const source = {
   modality: "assistant" as const,

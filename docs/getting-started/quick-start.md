@@ -55,6 +55,19 @@ const completeTodo = defineAction<{ todoId: string }>({
 
 The action id is your domain contract. OmniUI does not ship business actions such as `todo.complete`; your app owns them.
 
+If you already use Zod or another Standard Schema-compatible validator, `paramsSchema` can be the schema itself:
+
+```tsx
+import { z } from "zod"
+
+const todoParams = z.object({ todoId: z.string() })
+
+const completeTodo = defineAction({
+  // ...
+  paramsSchema: todoParams,
+})
+```
+
 ## 4. Add a Local Rule
 
 ```tsx

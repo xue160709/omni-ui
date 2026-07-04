@@ -6,11 +6,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const packageRoot = path.resolve(__dirname, "..")
 const repoRoot = path.resolve(packageRoot, "../..")
 const registryRoot = path.join(packageRoot, "registry")
-const outputRoot = path.join(repoRoot, "apps/demo-todo/public/r")
+const outputRoots = [
+  path.join(repoRoot, "apps/demo-todo/public/r"),
+  path.join(repoRoot, "public/r"),
+]
 
 const source = JSON.parse(await readFile(path.join(registryRoot, "registry.json"), "utf8"))
-
-await mkdir(outputRoot, { recursive: true })
 
 const index = {
   $schema: source.$schema,
@@ -19,7 +20,10 @@ const index = {
   items: source.items.map(({ files: _files, ...item }) => item),
 }
 
-await writeFile(path.join(outputRoot, "index.json"), `${JSON.stringify(index, null, 2)}\n`)
+for (const outputRoot of outputRoots) {
+  await mkdir(outputRoot, { recursive: true })
+  await writeFile(path.join(outputRoot, "index.json"), `${JSON.stringify(index, null, 2)}\n`)
+}
 
 for (const item of source.items) {
   const files = await Promise.all(
@@ -29,10 +33,16 @@ for (const item of source.items) {
     }))
   )
 
-  await writeFile(
-    path.join(outputRoot, `${item.name}.json`),
-    `${JSON.stringify({ ...item, files }, null, 2)}\n`
-  )
+  for (const outputRoot of outputRoots) {
+    await writeFile(
+      path.join(outputRoot, `${item.name}.json`),
+      `${JSON.stringify({ ...item, files }, null, 2)}\n`
+    )
+  }
 }
 
-console.log(`Built ${source.items.length} registry items in ${path.relative(repoRoot, outputRoot)}`)
+console.log(
+  `Built ${source.items.length} registry items in ${outputRoots
+    .map((outputRoot) => path.relative(repoRoot, outputRoot))
+    .join(", ")}`
+)

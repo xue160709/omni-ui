@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { createInteractionEventBuffer, sanitizeEventValue } from "../src"
+import { createInteractionEventBuffer, sanitizeEventValue } from "../src/advanced"
 
 describe("interaction event buffer", () => {
   it("keeps events ordered by timestamp and monotonic sequence", () => {

@@ -7,7 +7,7 @@ import {
   setSemanticFocus,
   type FusionContext,
   type SemanticIntentHypothesis,
-} from "../src"
+} from "../src/advanced"
 
 describe("fusion ranker", () => {
   it("asks for clarification instead of silently picking the first same-label target", () => {
@@ -108,6 +108,64 @@ describe("fusion ranker", () => {
     })
   })
 
+  it("lets a perfect explicit domain candidate beat a lower-scored primitive fallback", () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      actionSpecs: {
+        "navigation.goto": {
+          id: "navigation.goto",
+          attachTo: { role: "route" },
+          executeScope: "app",
+        },
+      },
+      visibleObjects: [
+        {
+          id: "app.route.calendar",
+          type: "composite",
+          role: "route",
+          label: "日历",
+          actions: ["navigation.goto"],
+        },
+        {
+          id: "dom.button.calendar",
+          type: "control",
+          role: "button",
+          label: "日历",
+          primitiveActions: ["press"],
+        },
+      ],
+    })
+
+    expect(
+      rankInteractionCandidates(snapshot, [
+        hypothesis(
+          { kind: "explicit_id", objectId: "app.route.calendar" },
+          {
+            id: "configured-route",
+            intent: "navigation.goto",
+            actionHint: "navigation.goto",
+            confidence: 0.92,
+          }
+        ),
+        hypothesis(
+          { kind: "explicit_id", objectId: "dom.button.calendar" },
+          {
+            id: "generic-button",
+            intent: "open",
+            actionHint: "press",
+            confidence: 0.78,
+          }
+        ),
+      ])
+    ).toMatchObject({
+      status: "ready",
+      decision: {
+        targetId: "app.route.calendar",
+        actionId: "navigation.goto",
+      },
+    })
+  })
+
   it("can resolve deictic references from semantic focus", () => {
     const focus = setSemanticFocus(createUnifiedFocus(), "todo.1", { timestamp: 100 })
     const snapshot = createInteractionSnapshot({
@@ -138,6 +196,140 @@ describe("fusion ranker", () => {
     ).toMatchObject({
       status: "ready",
       decision: { targetId: "todo.1", actionId: "todo.complete" },
+    })
+  })
+
+  it("falls back to snapshot visible order for ordinal references without state.index", () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      actionSpecs: {
+        "todo.complete": {
+          id: "todo.complete",
+          attachTo: { entityType: "todo" },
+          executeScope: "object",
+        },
+      },
+      visibleObjects: [
+        {
+          id: "todo.1",
+          type: "composite",
+          role: "list_item",
+          label: "复盘",
+          entity: { type: "todo", id: "1" },
+          actions: ["todo.complete"],
+        },
+        {
+          id: "todo.2",
+          type: "composite",
+          role: "list_item",
+          label: "整理",
+          entity: { type: "todo", id: "2" },
+          actions: ["todo.complete"],
+        },
+      ],
+    })
+
+    expect(
+      rankInteractionCandidates(snapshot, [
+        hypothesis({ kind: "ordinal", index: 2 }, { confidence: 0.95 }),
+      ])
+    ).toMatchObject({
+      status: "ready",
+      decision: { targetId: "todo.2", actionId: "todo.complete" },
+    })
+  })
+
+  it("filters deictic references by the spoken role expression", () => {
+    const focus = createUnifiedFocus({
+      semanticFocus: {
+        objectId: "todo.1",
+        source: "gui",
+        confidence: 1,
+        timestamp: 900,
+      },
+      recentTargets: [
+        {
+          objectId: "button.archive",
+          source: "gui",
+          confidence: 1,
+          timestamp: 990,
+        },
+      ],
+    })
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      unifiedFocus: focus,
+      visibleObjects: [
+        {
+          id: "todo.1",
+          type: "composite",
+          role: "list_item",
+          label: "复盘",
+          entity: { type: "todo", id: "1" },
+        },
+        {
+          id: "button.archive",
+          type: "raw",
+          role: "button",
+          label: "归档",
+          primitiveActions: ["press"],
+        },
+      ],
+    })
+
+    expect(
+      rankInteractionCandidates(
+        snapshot,
+        [hypothesis({ kind: "deictic", expression: "这个按钮" }, { actionHint: "press", confidence: 0.95 })],
+        { referenceAt: 1000 }
+      )
+    ).toMatchObject({
+      status: "ready",
+      decision: { targetId: "button.archive", primitiveAction: "press" },
+    })
+  })
+
+  it("ignores stale recent references after the recent target window", () => {
+    const focus = createUnifiedFocus({
+      recentTargets: [
+        {
+          objectId: "todo.1",
+          source: "gui",
+          confidence: 1,
+          timestamp: 1000,
+        },
+      ],
+    })
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      unifiedFocus: focus,
+      actionSpecs: {
+        "todo.complete": {
+          id: "todo.complete",
+          attachTo: { entityType: "todo" },
+          executeScope: "object",
+        },
+      },
+      visibleObjects: [
+        {
+          id: "todo.1",
+          type: "composite",
+          role: "list_item",
+          label: "复盘",
+          entity: { type: "todo", id: "1" },
+          actions: ["todo.complete"],
+        },
+      ],
+    })
+
+    expect(
+      rankInteractionCandidates(
+        snapshot,
+        [hypothesis({ kind: "recent", offset: 0 }, { confidence: 0.95 })],
+        { referenceAt: 62_001 }
+      )
+    ).toMatchObject({
+      status: "not_found",
     })
   })
 
@@ -247,6 +439,39 @@ describe("fusion ranker", () => {
     )
     expect(exactAlias.candidates[0]?.evidence).toEqual(
       expect.arrayContaining([expect.objectContaining({ type: "exact_alias" })])
+    )
+  })
+
+  it("uses custom fusion weights for evidence scoring", () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      actionSpecs: {
+        "todo.complete": {
+          id: "todo.complete",
+          attachTo: { entityType: "todo" },
+          executeScope: "object",
+        },
+      },
+      visibleObjects: [
+        {
+          id: "todo.1",
+          type: "composite",
+          role: "list_item",
+          label: "复盘",
+          entity: { type: "todo", id: "1" },
+          actions: ["todo.complete"],
+        },
+      ],
+    })
+
+    const result = rankInteractionCandidates(
+      snapshot,
+      [hypothesis({ kind: "label", text: "复盘" })],
+      { weights: { exactLabel: 0.05 } }
+    )
+
+    expect(result.candidates[0]?.evidence).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: "exact_label", score: 0.05 })])
     )
   })
 

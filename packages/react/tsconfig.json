@@ -7,6 +7,7 @@
     "outDir": "dist",
     "rootDir": "src",
     "paths": {
+      "@omni-ui/core/advanced": ["../core/dist/advanced.d.ts"],
       "@omni-ui/core": ["../core/dist/index.d.ts"]
     }
   },

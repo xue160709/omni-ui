@@ -12,7 +12,7 @@ import {
   type CommandEnvelope,
   type InteractionSnapshot,
   type IntentResolver,
-} from "../src"
+} from "../src/advanced"
 
 const source = {
   modality: "voice" as const,

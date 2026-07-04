@@ -1,21 +1,13 @@
 import {
   buildActionPayload,
-  compactSnapshotForIntent,
-  resolveUtterance,
-  resolveWithResolvers,
-  ruleResolver,
   transitionTurn,
-  type IntentResolver,
   type InteractionDecision,
-  type InteractionEvent,
   type InteractionSnapshot,
   type RankedInteractionCandidate,
   type ResolvedInteraction,
   type ResolutionBundle,
-  type ResolverMode,
-  type VoiceInput,
   type InteractionTurn,
-} from "@omni-ui/core"
+} from "@omni-ui/core/advanced"
 import { resolutionFromTurnDecision, stripActionType } from "./runtime-dispatch"
 
 export function resolveClarificationAnswer(
@@ -249,85 +241,4 @@ function findClarificationCandidateByLabel(
 
 function normalizeClarificationText(value: string): string {
   return value.toLowerCase().replace(/[，。！？、,.!?:：；;\s"'“”‘’]/g, "")
-}
-
-export async function resolveCandidate(
-  utterance: string,
-  snapshot: InteractionSnapshot,
-  options: {
-    localResolvers?: IntentResolver[]
-    resolvers?: IntentResolver[]
-    resolverMode: ResolverMode
-    signal?: AbortSignal
-    turnId?: string
-    voiceInput?: VoiceInput
-    recentEvents?: InteractionEvent[]
-  }
-): Promise<ResolvedInteraction> {
-  // 中文：解析策略支持 rule-only、rule-first 和 llm-first；默认先用本地规则，置信度不足再走外部 resolver。
-  // English: Resolution supports rule-only, rule-first and llm-first; the default tries local rules before external resolvers.
-  if (options.resolverMode !== "llm-first" && options.localResolvers?.length) {
-    const localResult = await resolveWithResolvers(
-      {
-        utterance,
-        snapshot,
-        signal: options.signal,
-        turnId: options.turnId,
-        voiceInput: options.voiceInput,
-        recentEvents: options.recentEvents,
-      },
-      options.localResolvers,
-      0.8
-    )
-
-    if (localResult.status === "resolved" || localResult.status === "needs_clarification") {
-      return localResult
-    }
-  }
-
-  const ruleResult = resolveUtterance(utterance, snapshot)
-  if (options.resolverMode === "rule-only" || !options.resolvers?.length) {
-    return ruleResult
-  }
-
-  const compactSnapshot = compactSnapshotForIntent(snapshot)
-  const externalResolvers = options.resolvers
-
-  if (options.resolverMode === "llm-first") {
-    return resolveWithResolvers(
-      {
-        utterance,
-        snapshot: compactSnapshot,
-        signal: options.signal,
-        turnId: options.turnId,
-        voiceInput: options.voiceInput,
-        recentEvents: options.recentEvents,
-      },
-      [...externalResolvers, ...(options.localResolvers ?? []), ruleResolver],
-      0.7
-    )
-  }
-
-  if (ruleResult.status === "resolved" && ruleResult.confidence >= 0.8) {
-    return ruleResult
-  }
-
-  const resolverResult = await resolveWithResolvers(
-    {
-      utterance,
-      snapshot: compactSnapshot,
-      signal: options.signal,
-      turnId: options.turnId,
-      voiceInput: options.voiceInput,
-      recentEvents: options.recentEvents,
-    },
-    externalResolvers,
-    0.7
-  )
-
-  if (resolverResult.status === "resolved" || resolverResult.status === "needs_clarification") {
-    return resolverResult
-  }
-
-  return ruleResult
 }

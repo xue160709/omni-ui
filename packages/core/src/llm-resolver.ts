@@ -116,6 +116,7 @@ export const DEFAULT_LLM_RESOLVER_SYSTEM_PROMPT =
 export function createLlmResolver(options: CreateLlmResolverOptions): IntentResolver {
   return {
     id: options.id ?? "llm",
+    kind: "model",
     async resolve({ utterance, snapshot, signal }) {
       try {
         const output = await options.complete({

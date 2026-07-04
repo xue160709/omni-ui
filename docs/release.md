@@ -4,6 +4,18 @@ OmniUI is currently alpha. Package versions are `0.1.0`; release notes stay in `
 
 Package versions and protocol versions are separate. A package can ship `0.x` releases while `@omni-ui/core/protocol` exposes protocol serialization version `1.0` for ResolutionBundle, CommandEnvelope, and DispatchResult envelopes.
 
+## Module Format
+
+Runtime packages are published as pure ESM. They expose `.js` ESM files and `.d.ts` types through package `exports`; CommonJS output is not currently shipped.
+
+| Environment | Supported path | Notes |
+| --- | --- | --- |
+| Node 22+ native ESM | Yes | Use `import` and package subpaths such as `@omni-ui/core/server`. `verify:node-esm` imports every public subpath. |
+| Vite / modern bundlers | Yes | Use package exports and import `@omni-ui/react/styles.css` separately. |
+| Next.js App Router | Yes | Put `MultimodalProvider` in a client component. |
+| CommonJS `require()` | No | Use dynamic `import()` or an ESM build pipeline. |
+| Node versions before 22 | Not guaranteed | They may work with compatible ESM settings, but the release gate targets Node 22. |
+
 ## Release Flow
 
 ```text
@@ -34,7 +46,9 @@ npm run verify:release
 - Runtime and demo builds
 - shadcn registry tests and registry build
 - `examples/react-vite-minimal` typecheck and build
+- Native Node ESM imports for public package subpaths
 - `npm pack` package-consumer validation for runtime packages
+- Public API review against `docs/reference/public-api.md`
 
 Focused commands:
 

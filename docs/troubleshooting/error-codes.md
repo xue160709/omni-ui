@@ -14,6 +14,50 @@ type OmniError = {
 
 Errors are grouped by runtime stage. The codes below match the current `omniErrorCodes` registry.
 
+## Runtime Setup
+
+### OMNI_PROVIDER_MISSING
+
+Meaning: A React hook that needs the OmniUI runtime was used outside `MultimodalProvider`.
+
+Common causes:
+
+- A feature component renders before the provider.
+- Tests mount a hook consumer without the provider wrapper.
+
+How to fix:
+
+- Wrap the application or test harness in `MultimodalProvider`.
+- Keep runtime hooks below the provider in the React tree.
+
+### OMNI_PAGE_NOT_FOUND
+
+Meaning: Navigation or scope logic referenced a page that is not registered in the current snapshot.
+
+Common causes:
+
+- The route has not mounted its `MultimodalPage`.
+- A stale navigation action points at an old page id.
+
+How to fix:
+
+- Register each routable screen with a stable page id.
+- Re-resolve commands after navigation changes.
+
+### OMNI_ENTITY_ID_INVALID
+
+Meaning: An entity reference is missing or malformed.
+
+Common causes:
+
+- A registered interaction object has an empty entity id.
+- A resolver returned parameters for an entity that the page no longer exposes.
+
+How to fix:
+
+- Use stable non-empty entity ids.
+- Keep resolver output aligned with current snapshot entities.
+
 ## Snapshot
 
 ### OMNI_SNAPSHOT_TOO_LARGE
@@ -62,6 +106,94 @@ How to fix:
 - Check action ids in `defineAction`, local rules, and server resolver output.
 - Confirm the feature component that registers the action is mounted.
 
+### OMNI_EXECUTOR_MISSING
+
+Meaning: The action exists, but no executor is currently bound.
+
+Common causes:
+
+- The page registered an action without an executor.
+- The owning feature unmounted before submission.
+
+How to fix:
+
+- Register the executor with the action-owning feature.
+- Check DevTools for currently mounted action registrations.
+
+## Voice
+
+### OMNI_VOICE_UNSUPPORTED
+
+Meaning: The current browser does not expose the Web Speech recognition API.
+
+Common causes:
+
+- The user is on a browser without `SpeechRecognition` or `webkitSpeechRecognition`.
+- Voice was started during SSR or in a non-browser environment.
+
+How to fix:
+
+- Feature-detect `createWebSpeechAdapter().isSupported()` before showing voice controls.
+- Provide text input as the fallback path.
+
+### OMNI_VOICE_PERMISSION_DENIED
+
+Meaning: Microphone access was denied by the user, browser, or OS.
+
+Common causes:
+
+- The user rejected the permission prompt.
+- The page is not served from a secure origin.
+- Browser or OS privacy settings block microphone access.
+
+How to fix:
+
+- Ask the user to grant microphone permission.
+- Serve the app over HTTPS or localhost during development.
+- Keep text commands available as a fallback.
+
+### OMNI_VOICE_NO_SPEECH
+
+Meaning: The recognizer started, but no speech was detected.
+
+Common causes:
+
+- The microphone did not capture audio.
+- The user paused too long before speaking.
+
+How to fix:
+
+- Prompt the user to try again.
+- Consider enabling adapter auto-restart for push-to-talk workflows.
+
+### OMNI_VOICE_ABORTED
+
+Meaning: Voice recognition was intentionally aborted.
+
+Common causes:
+
+- The caller stopped recognition.
+- The component unmounted or an AbortSignal fired.
+
+How to fix:
+
+- No action is required for normal cancellation.
+- Restart recognition if the user still wants to speak.
+
+### OMNI_VOICE_RECOGNITION_FAILED
+
+Meaning: Web Speech recognition reported an error that does not fit a more specific voice code.
+
+Common causes:
+
+- The browser speech service failed.
+- Audio capture was interrupted.
+
+How to fix:
+
+- Let the user retry.
+- Inspect the error details passed to the adapter `onError` callback.
+
 ## Resolution
 
 ### OMNI_RESOLUTION_NO_MATCH
@@ -96,6 +228,34 @@ How to fix:
 
 ## Validation
 
+### OMNI_FUSION_AMBIGUOUS_TARGET
+
+Meaning: Fusion found multiple plausible targets and cannot safely choose one.
+
+Common causes:
+
+- Several visible objects share the same label.
+- Recent GUI evidence and spoken text point at different targets.
+
+How to fix:
+
+- Ask the user to clarify.
+- Improve labels, aliases, grouping, or local rules for dense views.
+
+### OMNI_FUSION_AMBIGUOUS_ACTION
+
+Meaning: Fusion found a target but cannot choose a single compatible action.
+
+Common causes:
+
+- The target exposes several low-risk implicit actions.
+- The resolver omitted an action hint.
+
+How to fix:
+
+- Add an explicit action hint in rules or model output.
+- Tighten `implicitSelection` settings on action specs.
+
 ### OMNI_ARGUMENT_VALIDATION_FAILED
 
 Meaning: The resolver returned arguments that do not match the action schema.
@@ -124,6 +284,20 @@ How to fix:
 
 - Prefer `resolveText()` followed by `submitTurn()`.
 - Keep command envelopes produced by the runtime intact.
+
+### OMNI_COMMAND_CONFLICT_LOCKED
+
+Meaning: Another command already holds the in-memory conflict lock for the same target or resource.
+
+Common causes:
+
+- The user submitted the same write twice.
+- A long-running executor has not finished yet.
+
+How to fix:
+
+- Wait for the current operation to finish.
+- Use domain-level idempotency for multi-tab or server-side conflicts.
 
 ## Policy and Confirmation
 
@@ -155,21 +329,21 @@ How to fix:
 - Show the confirmation UI for the pending turn.
 - Call the runtime confirmation API before submission.
 
-## Execution
+### OMNI_CONFIRMATION_INVALID
 
-### OMNI_EXECUTOR_MISSING
-
-Meaning: The action exists, but no executor is currently bound.
+Meaning: A confirmation grant does not match the pending command or has expired.
 
 Common causes:
 
-- The page registered an action but did not call `useActionExecutor`.
-- The owning feature unmounted before submission.
+- The UI confirmed a stale pending action.
+- The command changed after the confirmation was created.
 
 How to fix:
 
-- Call `useActionExecutor` inside the page or feature component that owns the business logic.
-- Check DevTools for bound executors.
+- Confirm the frozen pending command by turn id.
+- Re-run resolution after the confirmation window expires.
+
+## Execution
 
 ### OMNI_EXECUTION_FAILED
 
@@ -184,6 +358,20 @@ How to fix:
 
 - Handle domain failures inside the executor.
 - Return a structured rejected or pending result when the operation is not complete.
+
+### OMNI_VERIFICATION_FAILED
+
+Meaning: Execution finished, but the postcondition or verification step failed.
+
+Common causes:
+
+- The UI state did not reflect the expected side effect before timeout.
+- The executor returned changed, but the domain operation was rolled back.
+
+How to fix:
+
+- Review the action postcondition.
+- Increase verification timeout only when the state change is expected to be slow.
 
 ### Unverified Execution Result
 
@@ -212,6 +400,20 @@ How to fix:
 
 - Resolve the input again and use the returned turn id.
 
+### OMNI_TURN_MISSING
+
+Meaning: DevTools could not find an active or requested interaction turn.
+
+Common causes:
+
+- No command has been resolved yet.
+- The inspected turn id was pruned from the store.
+
+How to fix:
+
+- Start a new interaction.
+- Inspect a retained turn id.
+
 ### OMNI_TURN_NOT_SUBMITTABLE
 
 Meaning: The turn exists but is not in a state that can be submitted.
@@ -225,6 +427,62 @@ How to fix:
 
 - Inspect the turn in DevTools.
 - Confirm or resolve the command again.
+
+### OMNI_TURN_TERMINAL
+
+Meaning: The caller tried to submit or mutate a terminal turn.
+
+Common causes:
+
+- A committed, failed, cancelled, superseded, or expired turn was reused.
+- UI state kept a stale turn id.
+
+How to fix:
+
+- Resolve the input again.
+- Clear stale turn ids after terminal states.
+
+### OMNI_TURN_REVISION_CONFLICT
+
+Meaning: A turn mutation was based on an outdated revision.
+
+Common causes:
+
+- Concurrent async work completed out of order.
+- A newer resolver, preview, or dispatch already updated the turn.
+
+How to fix:
+
+- Ignore late async results.
+- Re-read the current turn before applying a transition.
+
+### OMNI_TURN_SUPERSEDED
+
+Meaning: A newer input replaced the current turn.
+
+Common causes:
+
+- The user spoke or typed another command before the previous one completed.
+- Runtime cancellation superseded older resolver work.
+
+How to fix:
+
+- Treat the older result as stale.
+- Continue with the newest active turn.
+
+### OMNI_CONTEXT_EPOCH_CHANGED
+
+Meaning: The UI context epoch changed between resolution and submission.
+
+Common causes:
+
+- Navigation, modal, or page context changed.
+- The command was resolved against a stale snapshot.
+
+How to fix:
+
+- Re-resolve the command in the current context.
+- Avoid submitting turns across major route changes.
 
 ### OMNI_VOICE_PARTIAL_NOT_SUBMITTABLE
 
@@ -252,3 +510,77 @@ How to fix:
 
 - Re-run the command if it is still relevant.
 - Avoid submitting obsolete turns after route changes.
+
+## Adapter
+
+### OMNI_ADAPTER_TIMEOUT
+
+Meaning: An external adapter did not respond within the configured timeout.
+
+Common causes:
+
+- A model, ASR, or remote resolver request stalled.
+- Network conditions exceeded the adapter timeout.
+
+How to fix:
+
+- Retry the operation if it is still relevant.
+- Tune adapter timeout and cancellation handling.
+
+## DevTools Diagnostics
+
+### OMNI_DECISION_MISSING
+
+Meaning: A ready turn has no decision.
+
+Common causes:
+
+- A custom transition marked the turn ready without a selected candidate.
+- Fusion output was not copied onto the turn.
+
+How to fix:
+
+- Inspect resolver and fusion output.
+- Keep ready transitions tied to a concrete decision.
+
+### OMNI_PENDING_COMMAND_MISSING
+
+Meaning: A confirmation turn has no frozen pending command.
+
+Common causes:
+
+- Confirmation state was created without the command envelope.
+- A custom integration dropped pending command metadata.
+
+How to fix:
+
+- Preserve the command envelope returned by dispatch.
+- Confirm by turn id rather than rebuilding commands.
+
+### OMNI_RESULT_COMMAND_MISSING
+
+Meaning: A dispatch result is missing command provenance.
+
+Common causes:
+
+- A custom dispatcher returned an incomplete result.
+- Batch execution omitted item command ids.
+
+How to fix:
+
+- Return `commandId` and `turnId` from custom dispatch paths.
+- Preserve batch item metadata.
+
+### OMNI_PHASE_HISTORY_EMPTY
+
+Meaning: A turn has no phase history.
+
+Common causes:
+
+- A custom test fixture constructed an incomplete turn.
+- Runtime state was manually mutated.
+
+How to fix:
+
+- Create turns with `createInteractionTurn`.
+- Apply transitions through the runtime or turn store.

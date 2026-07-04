@@ -37,6 +37,11 @@ export const omniErrorCodes = {
   turnRevisionConflict: "OMNI_TURN_REVISION_CONFLICT",
   turnSuperseded: "OMNI_TURN_SUPERSEDED",
   contextEpochChanged: "OMNI_CONTEXT_EPOCH_CHANGED",
+  voiceUnsupported: "OMNI_VOICE_UNSUPPORTED",
+  voicePermissionDenied: "OMNI_VOICE_PERMISSION_DENIED",
+  voiceNoSpeech: "OMNI_VOICE_NO_SPEECH",
+  voiceAborted: "OMNI_VOICE_ABORTED",
+  voiceRecognitionFailed: "OMNI_VOICE_RECOGNITION_FAILED",
   resolutionNoMatch: "OMNI_RESOLUTION_NO_MATCH",
   resolutionStale: "OMNI_RESOLUTION_STALE",
   fusionAmbiguousTarget: "OMNI_FUSION_AMBIGUOUS_TARGET",
@@ -52,6 +57,11 @@ export const omniErrorCodes = {
   verificationFailed: "OMNI_VERIFICATION_FAILED",
   snapshotTooLarge: "OMNI_SNAPSHOT_TOO_LARGE",
   adapterTimeout: "OMNI_ADAPTER_TIMEOUT",
+  devtoolsTurnMissing: "OMNI_TURN_MISSING",
+  devtoolsDecisionMissing: "OMNI_DECISION_MISSING",
+  devtoolsPendingCommandMissing: "OMNI_PENDING_COMMAND_MISSING",
+  devtoolsResultCommandMissing: "OMNI_RESULT_COMMAND_MISSING",
+  devtoolsPhaseHistoryEmpty: "OMNI_PHASE_HISTORY_EMPTY",
 } as const
 
 export function createOmniError(input: OmniError): OmniError {

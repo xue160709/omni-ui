@@ -7,7 +7,7 @@ import {
   resolveUtterance,
   setSemanticFocus,
   type ResolvedInteraction,
-} from "../src"
+} from "../src/advanced"
 
 describe("resolver", () => {
   it("resolves visible click targets to primitive press", () => {
@@ -234,6 +234,36 @@ describe("resolver", () => {
       actionId: "task.uncomplete",
     })
 
+  })
+
+  it("falls back to visible list order when ordinal targets omit state.index", () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      visibleObjects: [
+        {
+          id: "task.item.task_1",
+          type: "composite",
+          role: "list_item",
+          label: "评审方案",
+          entity: { type: "task", id: "task_1" },
+          actions: ["task.complete"],
+        },
+        {
+          id: "task.item.task_2",
+          type: "composite",
+          role: "list_item",
+          label: "整理需求",
+          entity: { type: "task", id: "task_2" },
+          actions: ["task.complete"],
+        },
+      ],
+    })
+
+    expect(resolveUtterance("完成第 2 个", snapshot)).toMatchObject({
+      status: "resolved",
+      targetId: "task.item.task_2",
+      actionId: "task.complete",
+    })
   })
 
   it("does not treat uncomplete as a complete action", () => {

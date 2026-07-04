@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { createSnapshotAnchor, type InteractionSnapshot } from "@omni-ui/core"
 import * as React from "react"
-import { afterEach, describe, expect, it } from "vitest"
+import { renderToString } from "react-dom/server"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   NAVIGATION_BACK_ACTION_ID,
   NAVIGATION_FORWARD_ACTION_ID,
@@ -15,6 +17,7 @@ import {
   useInteractionNavigationHistory,
   useInteractionRoutes,
   useInteractionSnapshot,
+  useLastResolution,
   useVoiceAdapter,
   useSubmitUtterance,
   type ActionContext,
@@ -26,6 +29,7 @@ import {
   type VoiceAdapter,
   type VoiceInput,
 } from "../src"
+import { useActiveInteractionTurn } from "../src/advanced"
 
 type Deferred<T> = {
   promise: Promise<T>
@@ -44,6 +48,7 @@ function createDeferred<T>(): Deferred<T> {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
 })
 
@@ -107,6 +112,80 @@ function TaskHarness() {
           </label>
         </MultimodalGroup>
       </MultimodalGroup>
+    </>
+  )
+}
+
+function StrictModeRegistrationHarness({ onSnapshot }: { onSnapshot: (count: number) => void }) {
+  const snapshot = useInteractionSnapshot()
+  React.useEffect(() => {
+    onSnapshot(snapshot.visibleObjects.filter((object) => object.id === "strict.item").length)
+  }, [onSnapshot, snapshot])
+
+  return (
+    <MultimodalPage id="strict.page" title="Strict page">
+      <MultimodalGroup
+        id="strict.item"
+        role="list_item"
+        label="Strict item"
+        entity={{ type: "task", id: "strict" }}
+      >
+        Strict item
+      </MultimodalGroup>
+    </MultimodalPage>
+  )
+}
+
+function TextVoiceRaceHarness({ slowText }: { slowText: Deferred<ResolvedInteraction> }) {
+  const api = useInteractionApi()
+  const lastResolution = useLastResolution()
+  const [summary, setSummary] = React.useState("idle")
+  const actions = React.useMemo(
+    () => ({
+      "task.complete": {
+        attachTo: { entityType: "task" },
+        executeScope: "object" as const,
+      },
+    }),
+    []
+  )
+  useInteractionActions({
+    namespace: "race",
+    actions,
+  })
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={async () => {
+          const text = api.resolveText("slow text")
+          const voice = await api.resolveVoice({
+            kind: "final",
+            text: "voice fast",
+            receivedAt: Date.now(),
+          })
+          const textResult = await text
+          await slowText.promise
+          setSummary(`${voice.status}:${textResult.resolution.status}`)
+        }}
+      >
+        race text voice
+      </button>
+      <div data-testid="race-last">
+        {lastResolution?.utterance ?? "none"}:{lastResolution?.status ?? "none"}
+      </div>
+      <div data-testid="race-summary">{summary}</div>
+      <MultimodalPage id="race.page" title="Race page">
+        <MultimodalGroup
+          id="task.item.race"
+          role="list_item"
+          label="Race task"
+          entity={{ type: "task", id: "race" }}
+        >
+          Race task
+        </MultimodalGroup>
+      </MultimodalPage>
     </>
   )
 }
@@ -313,6 +392,35 @@ function VoiceAdapterHarness() {
         </MultimodalGroup>
       </MultimodalGroup>
     </>
+  )
+}
+
+function VoiceAdapterUnmountHarness({
+  adapter,
+  onTurn,
+}: {
+  adapter: VoiceAdapter & { emit(input: VoiceInput): void }
+  onTurn: (turnStatus: string) => void
+}) {
+  useVoiceAdapter(adapter, {
+    onTurn: (turn) => onTurn(turn.status),
+  })
+
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        adapter.emit({
+          kind: "final",
+          text: "慢速语音",
+          confidence: 0.9,
+          sessionId: "unmount-session",
+          receivedAt: Date.now(),
+        })
+      }
+    >
+      emit slow voice
+    </button>
   )
 }
 
@@ -812,6 +920,114 @@ function AtomicBatchHarness() {
   )
 }
 
+function BatchCancellationHarness({
+  execution,
+}: {
+  execution: Deferred<{ status: "changed" }>
+}) {
+  const api = useInteractionApi()
+  const [summary, setSummary] = React.useState("")
+  const turnIdRef = React.useRef("batch-turn")
+  const signalRef = React.useRef<AbortSignal | undefined>()
+
+  useInteractionActions({
+    namespace: "task",
+    actions: {
+      "task.complete": {
+        attachTo: { entityType: "task" },
+        executeScope: "object" as const,
+        paramsFrom: ({ target }: ActionContext) => ({ taskId: target.entity?.id }),
+      },
+    },
+    execute: (_action, context) => {
+      signalRef.current = context.signal
+      setSummary("started")
+      return execution.promise
+    },
+  })
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          const snapshot = api.getSnapshot()
+          const provenance = {
+            turnId: turnIdRef.current,
+            anchor: createSnapshotAnchor(snapshot),
+            source: {
+              modality: "text" as const,
+              resolverIds: ["batch-test"],
+              modelGenerated: false,
+            },
+            resolvedAt: Date.now(),
+          }
+          const pending = api.dispatchBatchResolutions([
+            {
+              status: "resolved",
+              utterance: "全部完成",
+              targetId: "task.item.task_1",
+              actionId: "task.complete",
+              confidence: 0.92,
+              provenance,
+            },
+            {
+              status: "resolved",
+              utterance: "全部完成",
+              targetId: "task.item.task_2",
+              actionId: "task.complete",
+              confidence: 0.91,
+              provenance,
+            },
+          ])
+          void pending.then((dispatched) => {
+            const feedback =
+              document
+                .querySelector<HTMLElement>("[data-testid='batch-target']")
+                ?.dataset.mmFeedback ?? "none"
+            setSummary(
+              `done:${dispatched.results[0]?.ok}:${api.getTurn(turnIdRef.current)?.status}:${feedback}`
+            )
+          })
+        }}
+      >
+        start batch execution
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          api.cancelTurn(turnIdRef.current)
+          setSummary(
+            `cancel:${api.getTurn(turnIdRef.current)?.status}:${String(signalRef.current?.aborted)}`
+          )
+        }}
+      >
+        cancel batch execution
+      </button>
+      <div data-testid="batch-cancel-summary">{summary}</div>
+      <MultimodalGroup id="task.list" role="list" label="任务列表" indexBy="visible_order">
+        <MultimodalGroup
+          id="task.item.task_1"
+          role="list_item"
+          label="评审方案"
+          entity={{ type: "task", id: "task_1" }}
+          data-testid="batch-target"
+        >
+          评审方案
+        </MultimodalGroup>
+        <MultimodalGroup
+          id="task.item.task_2"
+          role="list_item"
+          label="整理需求"
+          entity={{ type: "task", id: "task_2" }}
+        >
+          整理需求
+        </MultimodalGroup>
+      </MultimodalGroup>
+    </>
+  )
+}
+
 function PostconditionWaitHarness() {
   const [completed, setCompleted] = React.useState(false)
   const [result, setResult] = React.useState("")
@@ -905,6 +1121,7 @@ function LlmTaskHarness() {
           role="list_item"
           label="评审方案"
           entity={{ type: "task", id: "task_1" }}
+          state={{ completed }}
         >
           <label>
             <input type="checkbox" checked={completed} onChange={() => setCompleted((value) => !value)} />
@@ -1783,6 +2000,76 @@ function ModelRiskPolicyHarness() {
   )
 }
 
+function ExpiredAssistantConfirmationHarness() {
+  const conversation = useAssistantConversation({
+    assistantOptions: {
+      localFastPath: { mode: "off" },
+      modelActionPolicy: {
+        mode: "allowlist",
+        actionIds: ["task.delete"],
+        allowDomainActions: true,
+        allowPrimitiveActions: false,
+        requireConfirmationForRisk: ["medium", "high"],
+      },
+    },
+    callModel: async () =>
+      JSON.stringify({
+        type: "interaction_action",
+        resolution: {
+          status: "resolved",
+          utterance: "删除评审方案",
+          targetId: "task.item.task_1",
+          actionId: "task.delete",
+          confidence: 0.92,
+        },
+      }),
+    pendingConfirmationTtlMs: -1,
+    expiredConfirmationMessage: "确认已过期，请重新发起操作。",
+    formatPendingAction: () => "该操作需要确认",
+  })
+  const [executed, setExecuted] = React.useState("none")
+
+  useInteractionActions({
+    namespace: "task",
+    actions: {
+      "task.delete": {
+        attachTo: { entityType: "task" },
+        executeScope: "object",
+        risk: "medium",
+        modelCallable: true,
+      },
+    },
+    execute: (action) => {
+      setExecuted(action.type)
+      return { status: "changed" }
+    },
+  })
+
+  const lastMessage = conversation.messages[conversation.messages.length - 1]
+
+  return (
+    <>
+      <button type="button" onClick={() => void conversation.submitMessage("删除评审方案")}>
+        expired ask
+      </button>
+      <button type="button" onClick={() => void conversation.submitMessage("确认")}>
+        expired confirm
+      </button>
+      <div data-testid="expired-assistant-reply">{lastMessage?.content ?? ""}</div>
+      <div data-testid="expired-assistant-pending">{String(Boolean(conversation.pendingModelAction))}</div>
+      <div data-testid="expired-assistant-executed">{executed}</div>
+      <MultimodalGroup
+        id="task.item.task_1"
+        role="list_item"
+        label="评审方案"
+        entity={{ type: "task", id: "task_1" }}
+      >
+        <span>评审方案</span>
+      </MultimodalGroup>
+    </>
+  )
+}
+
 function ModelMissingTargetHarness() {
   const assistant = useInteractionAssistant({
     modelActionPolicy: {
@@ -2140,7 +2427,415 @@ function DuplicateActionHarness() {
   )
 }
 
+function ApiRenderIsolationHarness({ renders }: { renders: { current: number } }) {
+  return (
+    <>
+      <SnapshotObjectToggler />
+      <PureApiConsumer renders={renders} />
+      <SnapshotVersionView />
+      <input aria-label="Name" defaultValue="" />
+    </>
+  )
+}
+
+function SnapshotObjectToggler() {
+  const [showExtra, setShowExtra] = React.useState(false)
+  return (
+    <>
+      <button type="button" onClick={() => setShowExtra(true)}>
+        add snapshot object
+      </button>
+      {showExtra ? <button type="button">Extra action</button> : null}
+    </>
+  )
+}
+
+function PureApiConsumer({ renders }: { renders: { current: number } }) {
+  useSubmitUtterance()
+  renders.current += 1
+  return <div data-testid="api-render-count">{renders.current}</div>
+}
+
+function SnapshotVersionView() {
+  const snapshot = useInteractionSnapshot()
+  return <div data-testid="snapshot-version">{snapshot.stateVersion}</div>
+}
+
+type LazyInputSnapshotMetrics = {
+  getSnapshot?: () => InteractionSnapshot
+  snapshotRenderCount: number
+}
+
+function LazyInputSnapshotHarness({
+  metrics,
+  elementCount = 500,
+}: {
+  metrics: LazyInputSnapshotMetrics
+  elementCount?: number
+}) {
+  const api = useInteractionApi()
+  const snapshot = useInteractionSnapshot()
+  metrics.getSnapshot = api.getSnapshot
+  metrics.snapshotRenderCount += 1
+
+  return (
+    <>
+      <div data-testid="lazy-snapshot-version">{snapshot.stateVersion}</div>
+      <input aria-label="Lazy Name" defaultValue="" data-mm-exposure="value" />
+      {Array.from({ length: elementCount }, (_, index) => (
+        <button type="button" key={index}>
+          Task {index + 1}
+        </button>
+      ))}
+    </>
+  )
+}
+
+function DispatchPhaseSubscriptionHarness({
+  execution,
+  verification,
+}: {
+  execution: Deferred<void>
+  verification: Deferred<boolean>
+}) {
+  const submitUtterance = useSubmitUtterance()
+  const activeTurn = useActiveInteractionTurn()
+  const [seen, setSeen] = React.useState<string[]>([])
+  const [done, setDone] = React.useState("")
+
+  React.useEffect(() => {
+    const status = activeTurn?.status
+    if (!status) return
+    setSeen((current) => current.at(-1) === status ? current : [...current, status])
+  }, [activeTurn?.status])
+
+  useInteractionActions({
+    namespace: "task",
+    actions: {
+      "task.complete": {
+        attachTo: { entityType: "task" },
+        executeScope: "object",
+        stalePolicy: { mode: "revalidate" },
+        paramsFrom: ({ target }) => ({ taskId: target.entity?.id }),
+        postcondition: async () => verification.promise,
+      },
+    },
+    execute: async () => {
+      await execution.promise
+      return { status: "changed" }
+    },
+  })
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          void submitUtterance("完成第一个").then((result) => {
+            setDone(result.dispatch?.status ?? result.resolution.status)
+          })
+        }}
+      >
+        phase subscription
+      </button>
+      <div data-testid="phase-seen">{seen.join("|")}</div>
+      <div data-testid="phase-done">{done}</div>
+      <MultimodalGroup id="task.list" role="list" label="任务列表" indexBy="visible_order">
+        <MultimodalGroup
+          id="task.item.task_1"
+          role="list_item"
+          label="评审方案"
+          entity={{ type: "task", id: "task_1" }}
+        >
+          <span>评审方案</span>
+        </MultimodalGroup>
+      </MultimodalGroup>
+    </>
+  )
+}
+
+function MultiResolverFusionHarness() {
+  const api = useInteractionApi()
+  const [summary, setSummary] = React.useState("")
+
+  useInteractionActions({
+    namespace: "task",
+    actions: {
+      "task.complete": {
+        attachTo: { entityType: "task" },
+        executeScope: "object" as const,
+      },
+    },
+  })
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={async () => {
+          const result = await api.resolveText("处理任务")
+          const resolverIds = api
+            .getActiveTurn()
+            ?.hypotheses.map((hypothesis) => hypothesis.resolverId)
+            .join(",")
+          setSummary(`${result.resolution.status}:${resolverIds}`)
+        }}
+      >
+        multi resolver fusion
+      </button>
+      <div data-testid="multi-resolver-summary">{summary}</div>
+      <MultimodalGroup id="task.list" role="list" label="任务列表" indexBy="visible_order">
+        <MultimodalGroup
+          id="task.item.first"
+          role="list_item"
+          label="第一项"
+          entity={{ type: "task", id: "first" }}
+        >
+          第一项
+        </MultimodalGroup>
+        <MultimodalGroup
+          id="task.item.second"
+          role="list_item"
+          label="第二项"
+          entity={{ type: "task", id: "second" }}
+        >
+          第二项
+        </MultimodalGroup>
+      </MultimodalGroup>
+    </>
+  )
+}
+
 describe("MultimodalProvider", () => {
+  it("renders without DOM globals during SSR", () => {
+    vi.stubGlobal("document", undefined)
+    vi.stubGlobal("window", undefined)
+
+    expect(() =>
+      renderToString(
+        <MultimodalProvider>
+          <div>SSR</div>
+        </MultimodalProvider>
+      )
+    ).not.toThrow()
+  })
+
+  it("survives the full StrictMode registration lifecycle without duplicate owners", async () => {
+    const registryErrors: string[] = []
+    const counts: number[] = []
+    const onSnapshot = (count: number) => counts.push(count)
+    const rendered = render(
+      <React.StrictMode>
+        <MultimodalProvider onRegistryError={(error) => registryErrors.push(error.message)}>
+          <StrictModeRegistrationHarness onSnapshot={onSnapshot} />
+        </MultimodalProvider>
+      </React.StrictMode>
+    )
+
+    await waitFor(() => {
+      expect(counts.at(-1)).toBe(1)
+    })
+    expect(registryErrors).toEqual([])
+
+    rendered.unmount()
+    expect(registryErrors).toEqual([])
+  })
+
+  it("still resolves and executes commands after the StrictMode double-invoke mount cycle", async () => {
+    render(
+      <React.StrictMode>
+        <MultimodalProvider>
+          <TaskHarness />
+        </MultimodalProvider>
+      </React.StrictMode>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "voice" }))
+
+    await waitFor(() => {
+      expect((screen.getByRole("checkbox", { name: "评审方案" }) as HTMLInputElement).checked).toBe(true)
+    })
+  })
+
+  it("keeps lastResolution ordered when text and voice resolutions overlap", async () => {
+    const slowText = createDeferred<ResolvedInteraction>()
+    const resolver: IntentResolver = {
+      id: "race-resolver",
+      resolve: ({ utterance }) => {
+        if (utterance === "slow text") return slowText.promise
+        return {
+          status: "resolved",
+          utterance,
+          intent: "task.complete",
+          actionId: "task.complete",
+          targetId: "task.item.race",
+          confidence: 0.98,
+        }
+      },
+    }
+
+    render(
+      <MultimodalProvider resolvers={[resolver]}>
+        <TextVoiceRaceHarness slowText={slowText} />
+      </MultimodalProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "race text voice" }))
+    await waitFor(() => {
+      expect(screen.getByTestId("race-last").textContent).toBe("voice fast:resolved")
+    })
+
+    slowText.resolve({
+      status: "resolved",
+      utterance: "slow text",
+      intent: "task.complete",
+      actionId: "task.complete",
+      targetId: "task.item.race",
+      confidence: 0.98,
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId("race-summary").textContent).toBe("ready:unsupported")
+      expect(screen.getByTestId("race-last").textContent).toBe("voice fast:resolved")
+    })
+  })
+
+  it("does not rerender pure API consumers when only the snapshot changes", async () => {
+    const renders = { current: 0 }
+    render(
+      <MultimodalProvider>
+        <ApiRenderIsolationHarness renders={renders} />
+      </MultimodalProvider>
+    )
+
+    await waitFor(() => {
+      expect(Number(screen.getByTestId("snapshot-version").textContent)).toBeGreaterThan(0)
+    })
+    const initialRenderCount = renders.current
+
+    const previousVersion = Number(screen.getByTestId("snapshot-version").textContent)
+    fireEvent.click(screen.getByRole("button", { name: "add snapshot object" }))
+
+    await waitFor(() => {
+      expect(Number(screen.getByTestId("snapshot-version").textContent)).toBeGreaterThan(previousVersion)
+    })
+    expect(renders.current).toBe(initialRenderCount)
+    expect(screen.getByTestId("api-render-count").textContent).toBe(String(initialRenderCount))
+  })
+
+  it("keeps input events lazy without per-key DOM visibility scans", async () => {
+    const metrics: LazyInputSnapshotMetrics = {
+      snapshotRenderCount: 0,
+    }
+    const styleSpy = vi.spyOn(window, "getComputedStyle")
+
+    try {
+      render(
+        <MultimodalProvider>
+          <LazyInputSnapshotHarness metrics={metrics} />
+        </MultimodalProvider>
+      )
+
+      await waitFor(() => {
+        expect(Number(screen.getByTestId("lazy-snapshot-version").textContent)).toBeGreaterThan(0)
+      })
+      const initialRenderCount = metrics.snapshotRenderCount
+      const initialSnapshot = metrics.getSnapshot?.()
+      expect(initialSnapshot).toBeDefined()
+      styleSpy.mockClear()
+
+      const input = screen.getByLabelText("Lazy Name")
+      for (let index = 1; index <= 20; index += 1) {
+        fireEvent.input(input, { target: { value: "x".repeat(index) } })
+      }
+      await Promise.resolve()
+
+      expect(metrics.snapshotRenderCount).toBe(initialRenderCount)
+      const latestSnapshot = metrics.getSnapshot?.()
+      expect(latestSnapshot?.stateVersion).toBeGreaterThan(initialSnapshot?.stateVersion ?? 0)
+      expect(latestSnapshot?.eventSequence).toBeGreaterThan(initialSnapshot?.eventSequence ?? 0)
+      expect(
+        latestSnapshot?.visibleObjects.find((object) => object.label === "Lazy Name")?.state?.length
+      ).toBe(20)
+      expect(styleSpy).not.toHaveBeenCalled()
+    } finally {
+      styleSpy.mockRestore()
+    }
+  })
+
+  it("updates active turn hooks through dispatch phases without snapshot changes", async () => {
+    const execution = createDeferred<void>()
+    const verification = createDeferred<boolean>()
+    render(
+      <MultimodalProvider>
+        <DispatchPhaseSubscriptionHarness
+          execution={execution}
+          verification={verification}
+        />
+      </MultimodalProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "phase subscription" }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-seen").textContent).toContain("executing")
+    })
+    execution.resolve()
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-seen").textContent).toContain("verifying")
+    })
+    verification.resolve(true)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("phase-done").textContent).toBe("committed")
+    })
+    expect(screen.getByTestId("phase-seen").textContent).toContain("validating")
+  })
+
+  it("keeps independent resolver hypotheses in React runtime fusion", async () => {
+    const resolvers: IntentResolver[] = [
+      {
+        id: "resolver-a",
+        kind: "rule",
+        resolve: ({ utterance }) => ({
+          status: "resolved",
+          utterance,
+          intent: "task.complete",
+          targetId: "task.item.first",
+          actionId: "task.complete",
+          confidence: 0.9,
+        }),
+      },
+      {
+        id: "resolver-b",
+        kind: "rule",
+        resolve: ({ utterance }) => ({
+          status: "resolved",
+          utterance,
+          intent: "task.complete",
+          targetId: "task.item.second",
+          actionId: "task.complete",
+          confidence: 0.88,
+        }),
+      },
+    ]
+
+    render(
+      <MultimodalProvider resolvers={resolvers} resolverMode="rule-first">
+        <MultiResolverFusionHarness />
+      </MultimodalProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "multi resolver fusion" }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("multi-resolver-summary").textContent).toBe(
+        "needs_clarification:resolver-a,resolver-b"
+      )
+    })
+  })
+
   it("resolves a voice command and executes the registered domain action", async () => {
     render(
       <MultimodalProvider>
@@ -2210,6 +2905,38 @@ describe("MultimodalProvider", () => {
       expect(screen.getByTestId("voice-adapter-status").textContent).toBe("final:committed")
       expect(screen.getByTestId("voice-adapter-completed").textContent).toBe("true")
     })
+  })
+
+  it("ignores late VoiceAdapter callbacks after unmount", async () => {
+    const adapter = createMemoryVoiceAdapter()
+    const resolution = createDeferred<ResolvedInteraction>()
+    const turns: string[] = []
+    const rendered = render(
+      <MultimodalProvider
+        resolvers={[
+          {
+            id: "slow-voice",
+            kind: "rule",
+            resolve: () => resolution.promise,
+          },
+        ]}
+      >
+        <VoiceAdapterUnmountHarness adapter={adapter} onTurn={(status) => turns.push(status)} />
+      </MultimodalProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "emit slow voice" }))
+    rendered.unmount()
+    resolution.resolve({
+      status: "not_found",
+      utterance: "慢速语音",
+      confidence: 0,
+      reason: "late",
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(turns).toEqual([])
   })
 
   it("previews partial voice turns by session without executing commands", async () => {
@@ -2392,6 +3119,32 @@ describe("MultimodalProvider", () => {
         "supported:true:committed"
       )
       expect(screen.getByTestId("atomic-executed").textContent).toBe("0")
+    })
+  })
+
+  it("does not publish batch results or feedback after the turn is cancelled", async () => {
+    const execution = createDeferred<{ status: "changed" }>()
+    render(
+      <MultimodalProvider>
+        <BatchCancellationHarness execution={execution} />
+      </MultimodalProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "start batch execution" }))
+    await waitFor(() => {
+      expect(screen.getByTestId("batch-cancel-summary").textContent).toBe("started")
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "cancel batch execution" }))
+    expect(screen.getByTestId("batch-cancel-summary").textContent).toBe(
+      "cancel:executing:true"
+    )
+
+    execution.resolve({ status: "changed" })
+    await waitFor(() => {
+      expect(screen.getByTestId("batch-cancel-summary").textContent).toBe(
+        "done:true:executing:none"
+      )
     })
   })
 
@@ -2907,6 +3660,33 @@ describe("MultimodalProvider", () => {
     await waitFor(() => {
       expect(screen.getByTestId("model-risk-reply").textContent).toBe("true:false:该操作需要确认")
       expect(screen.getByTestId("model-risk-executed").textContent).toBe("none")
+    })
+  })
+
+  it("rejects expired assistant confirmations before dispatch", async () => {
+    render(
+      <MultimodalProvider>
+        <ExpiredAssistantConfirmationHarness />
+      </MultimodalProvider>
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "expired ask" }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("expired-assistant-reply").textContent).toBe(
+        "该操作需要确认"
+      )
+      expect(screen.getByTestId("expired-assistant-pending").textContent).toBe("true")
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "expired confirm" }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("expired-assistant-reply").textContent).toBe(
+        "确认已过期，请重新发起操作。"
+      )
+      expect(screen.getByTestId("expired-assistant-pending").textContent).toBe("false")
+      expect(screen.getByTestId("expired-assistant-executed").textContent).toBe("none")
     })
   })
 

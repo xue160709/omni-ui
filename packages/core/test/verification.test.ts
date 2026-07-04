@@ -5,7 +5,7 @@ import {
   createSnapshotAnchor,
   waitForCommandPostcondition,
   verifyCommandPostcondition,
-} from "../src"
+} from "../src/advanced"
 
 const source = {
   modality: "text" as const,

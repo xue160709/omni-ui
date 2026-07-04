@@ -2,6 +2,12 @@
 
 OmniUI keeps the first integration path small, but the runtime uses a few stable concepts.
 
+Core runtime flows:
+
+- [Turn lifecycle](./turn-lifecycle.md)
+- [Fusion scoring](./fusion-scoring.md)
+- [Confirmation flow](./confirmation-flow.md)
+
 ## Action
 
 An action is an app-owned capability such as `todo.complete`, `issue.close`, or `order.refund`. OmniUI validates and dispatches actions, but your app defines the action contract.
@@ -21,6 +27,32 @@ The App Manifest describes global capabilities such as registered routes and app
 ## Resolver
 
 A resolver converts user input into candidate actions and targets. Local rules run offline. Optional server or LLM resolvers can propose candidates, but they still pass through local validation and policy.
+
+## Target References
+
+Resolvers can point at targets by explicit id, label, ordinal, recent GUI focus, semantic focus, or deictic language such as "this button." For ordinal phrases, prefer adding `state.index` to repeated business objects when the order is domain-significant. If no indexed object matches, OmniUI falls back to the visible snapshot order.
+
+Recent and deictic references are intentionally time-bound. "The previous one" stops matching after the recent target window, and expressions such as "this button" filter focused/recent targets by role or entity type before dispatch.
+
+## Fusion
+
+Fusion ranks resolver hypotheses against GUI evidence: explicit ids, labels, ordinal references, focus, recent pointer events, model target hints, and action compatibility. The default weights are conservative: semantic confidence gives the base score, GUI evidence can lift a candidate, and close scores still ask for clarification.
+
+Use `FusionRankerOptions.weights` when your UI needs different behavior. Dense dashboards usually benefit from lower label/contains weights and a higher `minConfidenceMargin`; voice-heavy flows may increase `eventWindowBeforeMs`, `pointerActivation`, or `recentGuiTargetHalfLifeMs` so a recent click remains meaningful while speech recognition finishes. Keep `modelSuggestedTarget` weak unless the model resolver is backed by server-side validation.
+
+For a scoring walkthrough, see [Fusion scoring](./fusion-scoring.md).
+
+## Turn
+
+A Turn is the single record for one user intention: input, hypotheses, candidates, decision, pending command, confirmation, dispatch phases, and final result. The runtime updates it through explicit state transitions so late async work cannot rewrite a completed interaction.
+
+For the state chart, see [Turn lifecycle](./turn-lifecycle.md).
+
+## Confirmation
+
+Confirmation binds a user approval to a frozen command fingerprint, not just to an action name. This lets the runtime reject stale or mismatched approvals when the target, params, or anchor changed after the user was asked.
+
+For the full flow, see [Confirmation flow](./confirmation-flow.md).
 
 ## CommandEnvelope
 

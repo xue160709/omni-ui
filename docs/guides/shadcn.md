@@ -10,7 +10,13 @@ npm install @omni-ui/react
 
 Then install registry items only if you want editable source files under `components/multimodal/*`.
 
-During repository development, generated registry files are served from `apps/demo-todo/public/r`:
+Install published registry items with the shadcn CLI:
+
+```bash
+npx shadcn@latest add https://xue160709.github.io/omni-ui/r/multimodal-provider.json
+```
+
+During repository development, generated registry files are also served from `apps/demo-todo/public/r`:
 
 ```bash
 npm run dev

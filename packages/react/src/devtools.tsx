@@ -1,5 +1,10 @@
-import * as React from "react"
-import type { InteractionTrace, InteractionTurn } from "@omni-ui/core"
+import {
+  canTransitionTurn,
+  omniErrorCodes,
+  type InteractionTrace,
+  type InteractionTurn,
+  type InteractionTurnStatus,
+} from "@omni-ui/core/advanced"
 import {
   useActiveInteractionTurn,
   useInteractionTrace,
@@ -37,6 +42,7 @@ export function OmniDevTools({ turnId, className }: OmniDevToolsProps) {
 }
 
 function TurnSummary({ turn }: { turn: InteractionTurn }) {
+  const illegalTransitionCount = countIllegalTurnTransitions(turn)
   return (
     <div data-omni-devtools-panel="turn">
       <h3>Current Turn</h3>
@@ -51,6 +57,8 @@ function TurnSummary({ turn }: { turn: InteractionTurn }) {
         <dd>{turn.contextEpoch}</dd>
         <dt>snapshot</dt>
         <dd>{turn.anchor.snapshotId}</dd>
+        <dt>illegalTransitions</dt>
+        <dd>{illegalTransitionCount}</dd>
       </dl>
       <h3>Fusion</h3>
       <ol>
@@ -133,7 +141,7 @@ export function diagnoseInteractionTurn(
   if (!turn) {
     return [
       {
-        code: "OMNI_TURN_MISSING",
+        code: omniErrorCodes.devtoolsTurnMissing,
         severity: "warning",
         message: "No active InteractionTurn is available.",
       },
@@ -143,31 +151,103 @@ export function diagnoseInteractionTurn(
   const diagnostics: OmniDevToolsDiagnostic[] = []
   if (turn.status === "ready" && !turn.decision) {
     diagnostics.push({
-      code: "OMNI_DECISION_MISSING",
+      code: omniErrorCodes.devtoolsDecisionMissing,
       severity: "error",
       message: "Ready turn has no decision.",
     })
   }
   if (turn.status === "awaiting_confirmation" && !turn.pendingCommand) {
     diagnostics.push({
-      code: "OMNI_PENDING_COMMAND_MISSING",
+      code: omniErrorCodes.devtoolsPendingCommandMissing,
       severity: "error",
       message: "Confirmation turn has no frozen pending command.",
     })
   }
   if (turn.result && !turn.result.commandId) {
     diagnostics.push({
-      code: "OMNI_RESULT_COMMAND_MISSING",
+      code: omniErrorCodes.devtoolsResultCommandMissing,
       severity: "error",
       message: "Dispatch result is missing command provenance.",
     })
   }
   if (turn.phaseHistory.length === 0) {
     diagnostics.push({
-      code: "OMNI_PHASE_HISTORY_EMPTY",
+      code: omniErrorCodes.devtoolsPhaseHistoryEmpty,
       severity: "warning",
       message: "Turn has no phase history.",
     })
   }
   return diagnostics
 }
+
+export function countIllegalTurnTransitions(turn: InteractionTurn): number {
+  let previous: InteractionTurnStatus | undefined
+  let count = 0
+  for (const phase of turn.phaseHistory) {
+    const next = phaseStatus(phase)
+    if (!next) continue
+    if (previous && previous !== next && !canTransitionDevToolsPhase(previous, next)) {
+      count += 1
+    }
+    previous = next
+  }
+  return count
+}
+
+function canTransitionDevToolsPhase(
+  from: InteractionTurnStatus,
+  to: InteractionTurnStatus
+): boolean {
+  if (canTransitionTurn(from, to)) return true
+  return (
+    (from === "resolving" || from === "awaiting_confirmation") &&
+    to === "validating"
+  )
+}
+
+function phaseStatus(
+  phase: InteractionTurn["phaseHistory"][number]
+): InteractionTurnStatus | undefined {
+  const outcome = phase.outcome ?? phase.state
+  if (isInteractionTurnStatus(outcome)) return outcome
+  if (phase.name === "created") return "created"
+  if (phase.name === "listening") return "listening"
+  if (phase.name === "resolution") return "resolving"
+  if (phase.name === "clarification") return "needs_clarification"
+  if (phase.name === "confirmation") return "awaiting_confirmation"
+  if (phase.name === "validation") return "validating"
+  if (phase.name === "execution") return "executing"
+  if (phase.name === "verification") return "verifying"
+  if (phase.name === "cancelled") return "cancelled"
+  if (phase.name === "superseded") return "superseded"
+  if (phase.name === "expired") return "expired"
+  return undefined
+}
+
+function isInteractionTurnStatus(value: unknown): value is InteractionTurnStatus {
+  return (
+    typeof value === "string" &&
+    interactionTurnStatuses.includes(value as InteractionTurnStatus)
+  )
+}
+
+const interactionTurnStatuses: readonly InteractionTurnStatus[] = [
+  "created",
+  "listening",
+  "resolving",
+  "needs_clarification",
+  "awaiting_confirmation",
+  "ready",
+  "validating",
+  "executing",
+  "verifying",
+  "committed",
+  "unverified",
+  "pending",
+  "noop",
+  "rejected",
+  "failed",
+  "cancelled",
+  "superseded",
+  "expired",
+]

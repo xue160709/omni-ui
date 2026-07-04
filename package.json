@@ -5,7 +5,8 @@
   "license": "MIT",
   "workspaces": [
     "packages/*",
-    "apps/*"
+    "apps/*",
+    "examples/*"
   ],
   "scripts": {
     "build:runtime": "npm --workspace @omni-ui/core run build && npm --workspace @omni-ui/react run build",
@@ -19,9 +20,11 @@
     "registry:build": "npm run build:registry",
     "verify": "npm run typecheck && npm test && npm run build",
     "verify:registry": "npm --workspace @omni-ui/shadcn run test && npm run registry:build",
-    "verify:examples": "npm run build:runtime && npm --prefix examples/react-vite-minimal run typecheck && npm --prefix examples/react-vite-minimal run build",
-    "verify:package-consumer": "node -e \"fs.rmSync('/tmp/omni-ui-pack',{recursive:true,force:true});fs.rmSync('/tmp/omni-ui-npm-cache',{recursive:true,force:true});fs.mkdirSync('/tmp/omni-ui-pack',{recursive:true});fs.mkdirSync('/tmp/omni-ui-npm-cache',{recursive:true})\" && npm_config_cache=/tmp/omni-ui-npm-cache npm run build:runtime && npm_config_cache=/tmp/omni-ui-npm-cache npm pack --workspace @omni-ui/core --pack-destination /tmp/omni-ui-pack && npm_config_cache=/tmp/omni-ui-npm-cache npm pack --workspace @omni-ui/react --pack-destination /tmp/omni-ui-pack && node scripts/verify-package-consumer.mjs /tmp/omni-ui-pack && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run typecheck:package-consumer && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run test:package-consumer && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run build:package-consumer",
-    "verify:release": "npm run verify && npm run verify:registry && npm run verify:examples && npm run verify:package-consumer"
+    "verify:examples": "npm run build:runtime && npm --workspace examples/react-vite-minimal run typecheck && npm --workspace examples/react-vite-minimal run build && npm --workspace examples/react-llm-confirmation run typecheck && npm --workspace examples/react-llm-confirmation run build",
+    "verify:node-esm": "node scripts/verify-node-esm.mjs",
+    "benchmark:big-dom": "npm run build:runtime && node scripts/benchmark-big-dom-snapshot.mjs",
+    "verify:package-consumer": "node -e \"fs.rmSync('/tmp/omni-ui-pack',{recursive:true,force:true});fs.rmSync('/tmp/omni-ui-npm-cache',{recursive:true,force:true});fs.mkdirSync('/tmp/omni-ui-pack',{recursive:true});fs.mkdirSync('/tmp/omni-ui-npm-cache',{recursive:true})\" && npm_config_cache=/tmp/omni-ui-npm-cache npm run build:runtime && node scripts/verify-node-esm.mjs && npm_config_cache=/tmp/omni-ui-npm-cache npm pack --workspace @omni-ui/core --pack-destination /tmp/omni-ui-pack && npm_config_cache=/tmp/omni-ui-npm-cache npm pack --workspace @omni-ui/react --pack-destination /tmp/omni-ui-pack && node scripts/verify-package-consumer.mjs /tmp/omni-ui-pack && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run typecheck:package-consumer && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run test:package-consumer && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run build:package-consumer",
+    "verify:release": "npm run verify && npm run verify:node-esm && npm run verify:registry && npm run verify:examples && npm run verify:package-consumer"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.0",

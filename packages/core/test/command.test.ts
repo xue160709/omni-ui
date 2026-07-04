@@ -4,7 +4,7 @@ import {
   cloneSerializableCommandParams,
   createDecisionBinding,
   type SnapshotAnchor,
-} from "../src"
+} from "../src/advanced"
 
 const anchor: SnapshotAnchor = {
   snapshotId: "snapshot_1",

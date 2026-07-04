@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { createInteractionSnapshot, validateCommandScope } from "../src"
+import { createInteractionSnapshot, validateCommandScope } from "../src/advanced"
 
 describe("scope arbiter", () => {
   it("blocks page targets while a blocking modal is active", () => {

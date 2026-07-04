@@ -289,33 +289,3 @@ function createSnapshotContextHash(value: unknown): string {
   }
   return (hash >>> 0).toString(36)
 }
-
-function sanitizeJsonValue(value: unknown, seen = new WeakSet<object>()): unknown {
-  // 中文：snapshot state 需要安全 JSON 化，避免循环引用或运行时对象污染模型上下文。
-  // English: Snapshot state must be JSON-safe so cycles or runtime objects do not leak into model context.
-  if (value == null) return value
-  if (typeof value === "string" || typeof value === "boolean") return value
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
-  if (typeof value === "bigint") return value.toString()
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "undefined") {
-    return undefined
-  }
-  if (value instanceof Date) return value.toISOString()
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => sanitizeJsonValue(item, seen))
-      .filter((item) => typeof item !== "undefined")
-  }
-  if (typeof value === "object") {
-    if (seen.has(value)) return undefined
-    seen.add(value)
-    const output: Record<string, unknown> = {}
-    Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
-      const sanitized = sanitizeJsonValue(item, seen)
-      if (typeof sanitized !== "undefined") output[key] = sanitized
-    })
-    seen.delete(value)
-    return output
-  }
-  return undefined
-}

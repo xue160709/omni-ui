@@ -8,6 +8,14 @@ The registry installs source files into `components/multimodal/*`. It does not r
 
 ## Install Registry Items
 
+Install one or more published registry items with the shadcn CLI:
+
+```bash
+npx shadcn@latest add https://xue160709.github.io/omni-ui/r/multimodal-provider.json
+npx shadcn@latest add https://xue160709.github.io/omni-ui/r/multimodal-button.json
+npx shadcn@latest add https://xue160709.github.io/omni-ui/r/multimodal-assistant-panel.json
+```
+
 During local development of this monorepo, start the demo-todo app first:
 
 ```bash
@@ -21,8 +29,6 @@ npx shadcn@latest add http://127.0.0.1:5173/r/multimodal-provider.json
 npx shadcn@latest add http://127.0.0.1:5173/r/multimodal-button.json
 npx shadcn@latest add http://127.0.0.1:5173/r/multimodal-assistant-panel.json
 ```
-
-After the public registry is deployed, replace the localhost URL with the published registry URL.
 
 ## What It Installs
 
@@ -65,7 +71,7 @@ Generate local registry JSON for preview:
 npm run registry:build
 ```
 
-The generated files are written to `apps/demo-todo/public/r`.
+The generated files are written to `apps/demo-todo/public/r` and `public/r`.
 
 Run registry tests and rebuild the registry output:
 

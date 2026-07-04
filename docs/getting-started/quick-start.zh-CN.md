@@ -55,6 +55,19 @@ const completeTodo = defineAction<{ todoId: string }>({
 
 `todo.complete` 是你的业务约定。OmniUI 不内置 Todo、CRM、订单等业务 action。
 
+如果项目里已经使用 Zod 或其他兼容 Standard Schema 的校验器，`paramsSchema` 可以直接传入 schema：
+
+```tsx
+import { z } from "zod"
+
+const todoParams = z.object({ todoId: z.string() })
+
+const completeTodo = defineAction({
+  // ...
+  paramsSchema: todoParams,
+})
+```
+
 ## 4. 添加本地规则
 
 ```tsx

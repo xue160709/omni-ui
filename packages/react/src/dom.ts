@@ -4,14 +4,24 @@ import type {
   InteractionObject,
   PrimitiveAction,
   PrimitiveActionId,
-} from "@omni-ui/core"
-import { normalizePrimitiveAction, normalizePrimitiveActions } from "@omni-ui/core"
+} from "@omni-ui/core/advanced"
+import { normalizePrimitiveAction, normalizePrimitiveActions } from "@omni-ui/core/advanced"
 
 let domNodeCounter = 0
 
 export type ExtractedDomNode = {
   object: InteractionObject
   element: HTMLElement
+}
+
+export type DomExtractionCache = {
+  root: HTMLElement
+  elements: Set<HTMLElement>
+}
+
+export type ExtractDomNodesOptions = {
+  cache?: DomExtractionCache
+  dirtyRoots?: Iterable<HTMLElement>
 }
 
 const interactiveSelector = [
@@ -25,34 +35,124 @@ const interactiveSelector = [
   "[data-mm-role]",
 ].join(",")
 
+export function createDomExtractionCache(root: HTMLElement): DomExtractionCache {
+  return {
+    root,
+    elements: new Set(),
+  }
+}
+
 // 中文：从 Provider 根节点内自动抽取可交互 DOM，跳过显式注册过的节点以避免重复对象。
 // English: Extracts interactive DOM under the provider root, skipping explicitly registered nodes to avoid duplicate objects.
-export function extractDomNodes(root: HTMLElement): ExtractedDomNode[] {
-  const elements = Array.from(root.querySelectorAll<HTMLElement>(interactiveSelector))
-    .filter((element) => !element.closest("[data-mm-ignore='true']"))
-    .filter((element) => !element.dataset.mmNodeId)
-    .filter((element) => isElementVisible(element))
+export function extractDomNodes(
+  root: HTMLElement,
+  options: ExtractDomNodesOptions = {}
+): ExtractedDomNode[] {
+  const cache = options.cache
+  if (!cache) return fullExtractDomNodes(root)
 
-  return elements.map((element) => {
-    const role = inferRole(element)
-    const id = ensureDomId(element, role)
-    const label = getElementLabel(element)
-    const state = getElementState(element)
+  if (cache.root !== root) {
+    cache.root = root
+    cache.elements.clear()
+  }
 
-    return {
-      element,
-      object: {
-        id,
-        type: "raw",
-        role,
-        label,
-        aliases: getAliases(element),
-        state,
-        primitiveActions: inferPrimitiveActions(role, element),
-        source: "dom",
-      },
+  const dirtyRoots = Array.from(options.dirtyRoots ?? [])
+  if (cache.elements.size === 0 && dirtyRoots.length === 0) {
+    replaceCacheElements(cache, fullCandidateElements(root))
+  } else if (dirtyRoots.length > 0) {
+    applyDirtyDomRoots(root, cache, dirtyRoots)
+  } else {
+    pruneDetachedCacheElements(root, cache)
+  }
+
+  return materializeCachedDomNodes(root, cache)
+}
+
+function fullExtractDomNodes(root: HTMLElement): ExtractedDomNode[] {
+  return fullCandidateElements(root).map(extractDomElement)
+}
+
+function fullCandidateElements(root: HTMLElement): HTMLElement[] {
+  return collectCandidateElements(root).filter((element) => isElementVisible(element))
+}
+
+function applyDirtyDomRoots(
+  root: HTMLElement,
+  cache: DomExtractionCache,
+  dirtyRoots: HTMLElement[]
+): void {
+  const uniqueDirtyRoots = [...new Set(dirtyRoots)]
+  pruneDetachedCacheElements(root, cache)
+
+  cache.elements.forEach((element) => {
+    if (uniqueDirtyRoots.some((dirtyRoot) => dirtyRoot === element || dirtyRoot.contains(element))) {
+      cache.elements.delete(element)
     }
   })
+
+  uniqueDirtyRoots.forEach((dirtyRoot) => {
+    if (!root.contains(dirtyRoot) && dirtyRoot !== root) return
+    fullCandidateElements(dirtyRoot).forEach((element) => {
+      if (root.contains(element)) cache.elements.add(element)
+    })
+  })
+}
+
+function collectCandidateElements(root: HTMLElement): HTMLElement[] {
+  const elements = root.matches(interactiveSelector) ? [root] : []
+  elements.push(...Array.from(root.querySelectorAll<HTMLElement>(interactiveSelector)))
+  return elements.filter(isDomExtractionCandidate)
+}
+
+function isDomExtractionCandidate(element: HTMLElement): boolean {
+  return !element.closest("[data-mm-ignore='true']") && !element.dataset.mmNodeId
+}
+
+function replaceCacheElements(
+  cache: DomExtractionCache,
+  elements: HTMLElement[]
+): void {
+  cache.elements.clear()
+  elements.forEach((element) => cache.elements.add(element))
+}
+
+function pruneDetachedCacheElements(root: HTMLElement, cache: DomExtractionCache): void {
+  cache.elements.forEach((element) => {
+    if (!root.contains(element) || !isDomExtractionCandidate(element)) {
+      cache.elements.delete(element)
+    }
+  })
+}
+
+function materializeCachedDomNodes(
+  root: HTMLElement,
+  cache: DomExtractionCache
+): ExtractedDomNode[] {
+  return Array.from(cache.elements)
+    .filter((element) => root.contains(element))
+    .filter(isDomExtractionCandidate)
+    .map(extractDomElement)
+}
+
+function extractDomElement(element: HTMLElement): ExtractedDomNode {
+  const role = inferRole(element)
+  const id = ensureDomId(element, role)
+  const label = getElementLabel(element)
+  const state = getElementState(element)
+
+  return {
+    element,
+    object: {
+      id,
+      type: "raw",
+      role,
+      label,
+      aliases: getAliases(element),
+      state,
+      primitiveActions: inferPrimitiveActions(role, element),
+      source: "dom",
+    },
+  }
 }
 
 // 中文：标签来源按显式 data/ARIA、labelledby、表单 label、placeholder、文本内容依次兜底。
@@ -341,25 +441,8 @@ function readCheckedState(element: HTMLElement): boolean | undefined {
   return undefined
 }
 
-function findScrollTarget(element: HTMLElement): HTMLElement {
-  const radixViewport = element.querySelector<HTMLElement>("[data-radix-scroll-area-viewport]")
-  if (radixViewport) return radixViewport
-
-  if (element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth) {
-    return element
-  }
-
-  return (
-    Array.from(element.querySelectorAll<HTMLElement>("*")).find(
-      (candidate) =>
-        candidate.scrollHeight > candidate.clientHeight ||
-        candidate.scrollWidth > candidate.clientWidth
-    ) ?? element
-  )
-}
-
-// 中文：可见性判断覆盖 hidden/aria-hidden、关闭的 details、display/visibility，避免快照暴露不可操作目标。
-// English: Visibility checks cover hidden/aria-hidden, closed details, and display/visibility so snapshots omit unusable targets.
+// 中文：可见性判断覆盖 hidden/aria-hidden、关闭 details、透明、零尺寸和视口外元素，避免快照暴露不可操作目标。
+// English: Visibility checks cover hidden/aria-hidden, closed details, transparency, zero-size boxes, and off-viewport targets.
 export function isElementVisible(element: HTMLElement): boolean {
   if (element.hidden || element.getAttribute("aria-hidden") === "true") return false
   if (element.closest("[hidden], [aria-hidden='true']")) return false
@@ -371,8 +454,23 @@ export function isElementVisible(element: HTMLElement): boolean {
   }
 
   const view = element.ownerDocument.defaultView
-  const style = view?.getComputedStyle(element)
-  if (style?.display === "none" || style?.visibility === "hidden") return false
+  if (view) {
+    for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+      const style = view.getComputedStyle(current)
+      const opacity = style.opacity.trim()
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse" ||
+        (opacity !== "" && Number(opacity) === 0)
+      ) {
+        return false
+      }
+      if (current === element && hasExplicitZeroSize(style)) return false
+    }
+
+    if (isOutsideViewport(element.getBoundingClientRect(), view)) return false
+  }
 
   return true
 }
@@ -410,6 +508,25 @@ function isSensitiveElement(element: HTMLElement): boolean {
       /one-time-code|current-password|new-password|cc-/i.test(autocomplete) ||
       /password|passcode|otp|token|api[_-]?key|secret|card|cvv/i.test(name)
   )
+}
+
+function hasExplicitZeroSize(style: CSSStyleDeclaration): boolean {
+  const width = parseCssPixels(style.width)
+  const height = parseCssPixels(style.height)
+  return width === 0 && height === 0
+}
+
+function parseCssPixels(value: string): number | undefined {
+  if (!value.endsWith("px")) return undefined
+  const parsed = Number(value.slice(0, -2))
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function isOutsideViewport(rect: DOMRect, view: Window): boolean {
+  if (rect.width === 0 && rect.height === 0 && rect.left === 0 && rect.top === 0) return false
+  const width = view.innerWidth || view.document.documentElement.clientWidth
+  const height = view.innerHeight || view.document.documentElement.clientHeight
+  return rect.right <= 0 || rect.bottom <= 0 || rect.left >= width || rect.top >= height
 }
 
 function setNativeValue(

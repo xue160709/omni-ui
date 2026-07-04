@@ -39,6 +39,7 @@ export function resolveUtterance(
 
 export const ruleResolver: IntentResolver = {
   id: "rule",
+  kind: "rule",
   resolve: resolveWithRules,
 }
 
@@ -239,12 +240,16 @@ export function findObjectByOrdinal(
 ): InteractionObject | undefined {
   // 中文：业务列表项优先按 state.index 排序，避免 DOM 顺序变化影响“第几个”的语义。
   // English: Business list items are sorted by state.index so "nth item" is stable even if DOM order shifts.
-  const listItem = snapshot.visibleObjects
+  const listItems = snapshot.visibleObjects
     .filter((object) => object.role === "list_item" || object.type === "composite")
+  const listItem = listItems
     .sort((a, b) => Number(a.state?.index ?? 9999) - Number(b.state?.index ?? 9999))
     .find((object) => object.state?.index === ordinal || object.aliases?.some((alias) => alias.includes(`第 ${ordinal}`)))
 
   if (listItem) return listItem
+
+  const visibleListItem = listItems.at(ordinal - 1)
+  if (visibleListItem) return visibleListItem
 
   return snapshot.visibleObjects
     .filter((object) => ["tab", "option", "menuitem", "command_item"].includes(object.role))

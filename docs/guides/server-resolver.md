@@ -10,6 +10,8 @@ Production model keys should not be shipped to the browser. Put provider credent
 
 The server response must not be treated as a trusted business write. The browser runtime still combines resolver output with the Interaction Snapshot, GUI event timeline, Unified Focus, context epoch, schema validation, policy, confirmation, and dispatcher validation.
 
+`CommandConflictLock` is an in-memory guard owned by one runtime instance. It prevents overlapping commands inside a single `MultimodalProvider`, but it does not coordinate multiple providers, browser tabs, devices, or server-side workers. Use backend idempotency keys, database transactions, or domain locks for cross-tab and distributed write conflicts.
+
 Recommended production setup:
 
 ```text

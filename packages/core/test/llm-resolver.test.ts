@@ -6,7 +6,7 @@ import {
   createOpenAIResolver,
   normalizeLlmHypotheses,
   normalizeLlmOutput,
-} from "../src"
+} from "../src/advanced"
 
 describe("llm resolver", () => {
   it("normalizes target candidates and picks the highest-confidence target", () => {

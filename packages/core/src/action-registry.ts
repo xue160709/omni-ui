@@ -8,19 +8,32 @@ import type {
   RegisteredActionSpec,
   ValidationResult,
 } from "./types"
+import type { InferRuntimeSchemaOutput, RuntimeSchema } from "./schema"
 
-export type ActionDefinition<TParams extends Record<string, unknown> = Record<string, unknown>> =
-  DomainActionSpec<ActionPayload> & {
+type ActionParamsFromSchema<TSchema> =
+  InferRuntimeSchemaOutput<TSchema> extends Record<string, unknown>
+    ? InferRuntimeSchemaOutput<TSchema>
+    : Record<string, unknown>
+
+export type ActionDefinition<
+  TParams extends Record<string, unknown> = Record<string, unknown>,
+  TSchema extends RuntimeSchema<unknown> | undefined = RuntimeSchema<TParams> | undefined
+> =
+  Omit<DomainActionSpec<ActionPayload & TParams>, "paramsSchema"> & {
     id: string
     title: string
-    paramsSchema?: DomainActionSpec["paramsSchema"] & {
-      __params?: TParams
-    }
+    paramsSchema?: TSchema
   }
 
 export function defineAction<
   TParams extends Record<string, unknown> = Record<string, unknown>
->(definition: ActionDefinition<TParams>): ActionDefinition<TParams> {
+>(definition: ActionDefinition<TParams>): ActionDefinition<TParams>
+export function defineAction<
+  TSchema extends RuntimeSchema<unknown>
+>(
+  definition: ActionDefinition<ActionParamsFromSchema<TSchema>, TSchema>
+): ActionDefinition<ActionParamsFromSchema<TSchema>, TSchema>
+export function defineAction(definition: ActionDefinition): ActionDefinition {
   return {
     voiceCallable: true,
     modelCallable: false,
@@ -94,11 +107,12 @@ export function attachDomainActions(
 
 export function validateActionRequest(
   snapshot: InteractionSnapshot,
-  context: DispatchContext
+  context: DispatchContext,
+  options: { skipStateVersionCheck?: boolean } = {}
 ): ValidationResult {
   // 中文：所有执行前都校验 stateVersion，避免用户话音落地时界面已经换了目标。
   // English: Every dispatch validates stateVersion so a command cannot execute against a stale UI target.
-  if (context.baseStateVersion !== snapshot.stateVersion) {
+  if (!options.skipStateVersionCheck && context.baseStateVersion !== snapshot.stateVersion) {
     return {
       ok: false,
       code: "state_changed",

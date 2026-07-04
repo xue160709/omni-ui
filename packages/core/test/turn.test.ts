@@ -5,7 +5,7 @@ import {
   transitionTurn,
   type SnapshotAnchor,
   type TextInput,
-} from "../src"
+} from "../src/advanced"
 
 const anchor: SnapshotAnchor = {
   snapshotId: "snapshot_1",
@@ -97,5 +97,36 @@ describe("interaction turn", () => {
         status: "committed",
       })
     ).toThrow(/Illegal turn transition/)
+  })
+
+  it("allows newly created turns to be superseded or expired", () => {
+    const turn = createInteractionTurn({
+      id: "turn_1",
+      source: "text",
+      input,
+      anchor,
+      now: 102,
+    })
+
+    expect(canTransitionTurn("created", "superseded")).toBe(true)
+    expect(canTransitionTurn("created", "expired")).toBe(true)
+    expect(
+      transitionTurn(turn, {
+        type: "turn.superseded",
+        status: "superseded",
+        supersededBy: "turn_2",
+      })
+    ).toMatchObject({
+      status: "superseded",
+      supersededBy: "turn_2",
+    })
+    expect(
+      transitionTurn(turn, {
+        type: "turn.expired",
+        status: "expired",
+      })
+    ).toMatchObject({
+      status: "expired",
+    })
   })
 })

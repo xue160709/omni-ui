@@ -6,7 +6,7 @@ import {
   validateResolvedInteractionPolicy,
   type RegisteredActionSpec,
   type ResolvedInteraction,
-} from "../src"
+} from "../src/advanced"
 
 const resolvedComplete: ResolvedInteraction = {
   status: "resolved",

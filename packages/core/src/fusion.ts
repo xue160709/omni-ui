@@ -12,10 +12,55 @@ import type { InteractionObject, InteractionSnapshot, PrimitiveAction } from "./
 
 export type FusionRankerInput = InteractionSnapshot | FusionContext
 
+export type FusionWeights = {
+  hypothesisConfidence: number
+  eventWindowBeforeMs: number
+  eventWindowAfterMs: number
+  explicitId: number
+  exactLabel: number
+  exactAlias: number
+  ordinal: number
+  labelContains: number
+  aliasContains: number
+  guiSelection: number
+  semanticFocus: number
+  inputFocus: number
+  recentGuiTarget: number
+  recentGuiTargetHalfLifeMs: number
+  recentGuiTargetMaxAgeMs: number
+  pointerActivation: number
+  pointerActivationHalfLifeMs: number
+  modelSuggestedTarget: number
+  actionCompatibility: number
+}
+
+export const defaultFusionWeights: FusionWeights = {
+  hypothesisConfidence: 0.55,
+  eventWindowBeforeMs: 1_500,
+  eventWindowAfterMs: 300,
+  explicitId: 0.35,
+  exactLabel: 0.25,
+  exactAlias: 0.22,
+  ordinal: 0.24,
+  labelContains: 0.14,
+  aliasContains: 0.12,
+  guiSelection: 0.2,
+  semanticFocus: 0.24,
+  inputFocus: 0.08,
+  recentGuiTarget: 0.18,
+  recentGuiTargetHalfLifeMs: 15_000,
+  recentGuiTargetMaxAgeMs: 60_000,
+  pointerActivation: 0.24,
+  pointerActivationHalfLifeMs: 2_500,
+  modelSuggestedTarget: 0.08,
+  actionCompatibility: 0.15,
+}
+
 export type FusionRankerOptions = {
   minAutoExecuteScore?: number
   minClarificationCandidateScore?: number
   minConfidenceMargin?: number
+  weights?: Partial<FusionWeights>
   now?: number
   referenceAt?: number
   /** @deprecated Use minAutoExecuteScore. */
@@ -51,10 +96,18 @@ export function rankInteractionCandidates(
   const candidates = hypotheses.flatMap((hypothesis) =>
     createCandidatesForHypothesis(input, hypothesis, options)
   )
-  const deduped = dedupeCandidates(candidates)
+  const hypothesisConfidence = new Map(
+    hypotheses.map((hypothesis) => [hypothesis.id, hypothesis.confidence])
+  )
+  const deduped = dedupeCandidates(candidates, hypothesisConfidence)
   const accepted = deduped
     .filter((candidate) => !candidate.rejected)
-    .sort((a, b) => b.score - a.score)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        (hypothesisConfidence.get(b.hypothesisId) ?? 0) -
+          (hypothesisConfidence.get(a.hypothesisId) ?? 0)
+    )
 
   if (accepted.length === 0) {
     const actionAmbiguous = deduped.some(
@@ -88,7 +141,11 @@ export function rankInteractionCandidates(
     }
   }
 
-  if (second && top.score - second.score < minConfidenceMargin) {
+  if (
+    second &&
+    top.score - second.score < minConfidenceMargin &&
+    !isPerfectExplicitDomainWinner(top, second)
+  ) {
     return {
       status: "needs_clarification",
       candidates: accepted.slice(0, 5),
@@ -115,22 +172,38 @@ export function rankInteractionCandidates(
   }
 }
 
+function isPerfectExplicitDomainWinner(
+  top: RankedInteractionCandidate,
+  second: RankedInteractionCandidate
+): boolean {
+  return (
+    top.score >= 0.999 &&
+    top.score > second.score &&
+    Boolean(top.actionId) &&
+    !top.primitiveAction &&
+    top.evidence.some((item) => item.type === "explicit_id") &&
+    top.evidence.some((item) => item.type === "action_compatibility")
+  )
+}
+
 function createCandidatesForHypothesis(
   input: FusionRankerInput,
   hypothesis: SemanticIntentHypothesis,
   options: FusionRankerOptions = {}
 ): RankedInteractionCandidate[] {
   const snapshot = getFusionSnapshot(input)
-  const targets = resolveHypothesisTargets(input, hypothesis)
-  const actionHint = hypothesis.actionHint
+  const targets = resolveHypothesisTargets(input, hypothesis, options)
 
   return targets.map((target, index) => {
+    const weights = resolveFusionWeights(options)
     const action = resolveCandidateAction(snapshot, target, hypothesis)
     const actionId = action.actionId
     const primitiveAction = action.primitiveAction
-    const normalizedPrimitiveActions = normalizePrimitiveActions(target.primitiveActions)
     const evidence = scoreEvidence(input, target, hypothesis, index, options)
-    const score = clamp01(hypothesis.confidence * 0.55 + evidence.reduce((sum, item) => sum + item.score, 0))
+    const score = clamp01(
+      hypothesis.confidence * weights.hypothesisConfidence +
+        evidence.reduce((sum, item) => sum + item.score, 0)
+    )
     const rejected = hardReject(snapshot, target, actionId, primitiveAction)
 
     return {
@@ -159,9 +232,7 @@ function resolveCandidateAction(
     if (normalizePrimitiveActions(target.primitiveActions)?.includes(normalizedPrimitiveHint)) {
       return { primitiveAction: normalizedPrimitiveHint }
     }
-    return snapshot.actionSpecs[actionHint]
-      ? { actionId: actionHint }
-      : { primitiveAction: normalizedPrimitiveHint }
+    return { primitiveAction: normalizedPrimitiveHint }
   }
 
   const eligibleDomainActions = (target.actions ?? [])
@@ -184,7 +255,8 @@ function resolveCandidateAction(
 
 function resolveHypothesisTargets(
   input: FusionRankerInput,
-  hypothesis: SemanticIntentHypothesis
+  hypothesis: SemanticIntentHypothesis,
+  options: FusionRankerOptions = {}
 ): InteractionObject[] {
   const snapshot = getFusionSnapshot(input)
   const focus = getFusionFocus(input)
@@ -208,17 +280,34 @@ function resolveHypothesisTargets(
 
   if (reference.kind === "recent") {
     const offset = reference.offset ?? 0
-    const target = focus.recentTargets[offset]
+    const referenceAt = getFusionReferenceAt(input, options)
+    const weights = resolveFusionWeights(options)
+    const target = focus.recentTargets.filter((item) =>
+      isRecentFocusTarget(item.timestamp, referenceAt, weights)
+    )[offset]
     return snapshot.visibleObjects.filter((object) => object.id === target?.objectId)
   }
 
   if (reference.kind === "ordinal") {
-    return snapshot.visibleObjects.filter((object) => object.state?.index === reference.index)
+    const indexed = snapshot.visibleObjects.filter((object) => object.state?.index === reference.index)
+    if (indexed.length) return indexed
+    const fallback = resolveVisibleOrderOrdinalTarget(snapshot, reference.index, reference.scopeHint)
+    return fallback ? [fallback] : []
   }
 
   if (reference.kind === "deictic") {
-    const target = focus.semanticFocus ?? focus.recentTargets[0]
-    return snapshot.visibleObjects.filter((object) => object.id === target?.objectId)
+    const referenceAt = getFusionReferenceAt(input, options)
+    const weights = resolveFusionWeights(options)
+    const targetIds = [
+      focus.semanticFocus?.objectId,
+      ...focus.recentTargets
+        .filter((item) => isRecentFocusTarget(item.timestamp, referenceAt, weights))
+        .map((item) => item.objectId),
+    ].filter((id): id is string => Boolean(id))
+    return [...new Set(targetIds)]
+      .map((targetId) => snapshot.visibleObjects.find((object) => object.id === targetId))
+      .filter((object): object is InteractionObject => Boolean(object))
+      .filter((object) => matchesDeicticExpression(object, reference.expression))
   }
 
   if (reference.kind === "label") {
@@ -247,24 +336,28 @@ function scoreEvidence(
   index: number,
   options: FusionRankerOptions = {}
 ): FusionEvidence[] {
-  const snapshot = getFusionSnapshot(input)
   const focus = getFusionFocus(input)
   const events = getFusionEvents(input)
   const referenceAt = getFusionReferenceAt(input, options)
+  const weights = resolveFusionWeights(options)
   const evidence: FusionEvidence[] = []
   const reference = hypothesis.targetReference
 
-  if (reference.kind === "explicit_id") evidence.push({ type: "explicit_id", score: 0.35, objectId: target.id })
-  if (reference.kind === "label") evidence.push(...scoreLabelEvidence(target, reference.text))
-  if (reference.kind === "ordinal") evidence.push({ type: "ordinal", score: 0.24, objectId: target.id })
-  if (focus.selectedObjectIds.includes(target.id)) evidence.push({ type: "gui_selection", score: 0.2, objectId: target.id })
-  if (focus.semanticFocus?.objectId === target.id) evidence.push({ type: "semantic_focus", score: 0.24, objectId: target.id })
-  if (focus.inputFocus?.objectId === target.id) evidence.push({ type: "input_focus", score: 0.08, objectId: target.id })
-  const recentFocus = focus.recentTargets.find((item) => item.objectId === target.id)
+  if (reference.kind === "explicit_id") evidence.push({ type: "explicit_id", score: weights.explicitId, objectId: target.id })
+  if (reference.kind === "label") evidence.push(...scoreLabelEvidence(target, reference.text, weights))
+  if (reference.kind === "ordinal") evidence.push({ type: "ordinal", score: weights.ordinal, objectId: target.id })
+  if (focus.selectedObjectIds.includes(target.id)) evidence.push({ type: "gui_selection", score: weights.guiSelection, objectId: target.id })
+  if (focus.semanticFocus?.objectId === target.id) evidence.push({ type: "semantic_focus", score: weights.semanticFocus, objectId: target.id })
+  if (focus.inputFocus?.objectId === target.id) evidence.push({ type: "input_focus", score: weights.inputFocus, objectId: target.id })
+  const recentFocus = focus.recentTargets.find((item) =>
+    item.objectId === target.id && isRecentFocusTarget(item.timestamp, referenceAt, weights)
+  )
   if (recentFocus) {
     evidence.push({
       type: "recent_gui_target",
-      score: 0.18,
+      score:
+        weights.recentGuiTarget *
+        temporalDecay(recentFocus.timestamp, referenceAt, weights.recentGuiTargetHalfLifeMs),
       objectId: target.id,
       timestamp: recentFocus.timestamp,
     })
@@ -275,27 +368,30 @@ function scoreEvidence(
   if (pointerEvent) {
     evidence.push({
       type: "recent_gui_target",
-      score: 0.24 * temporalDecay(pointerEvent.timestamp, referenceAt, 2500),
+      score:
+        weights.pointerActivation *
+        temporalDecay(pointerEvent.timestamp, referenceAt, weights.pointerActivationHalfLifeMs),
       objectId: target.id,
       eventId: pointerEvent.id,
       timestamp: pointerEvent.timestamp,
     })
   }
-  if (hypothesis.modelTargetIdHint === target.id) evidence.push({ type: "model_suggested_target", score: 0.08, objectId: target.id })
+  if (hypothesis.modelTargetIdHint === target.id) evidence.push({ type: "model_suggested_target", score: weights.modelSuggestedTarget, objectId: target.id })
   const normalizedPrimitiveHint = hypothesis.actionHint
     ? normalizePrimitiveAction(hypothesis.actionHint)
     : undefined
   if (
     target.actions?.includes(hypothesis.actionHint ?? "") ||
     (normalizedPrimitiveHint && normalizePrimitiveActions(target.primitiveActions)?.includes(normalizedPrimitiveHint))
-  ) evidence.push({ type: "action_compatibility", score: 0.15, objectId: target.id })
+  ) evidence.push({ type: "action_compatibility", score: weights.actionCompatibility, objectId: target.id })
 
   return evidence
 }
 
 function scoreLabelEvidence(
   target: InteractionObject,
-  text: string
+  text: string,
+  weights: FusionWeights
 ): FusionEvidence[] {
   const query = normalize(text)
   const evidence: FusionEvidence[] = []
@@ -303,11 +399,11 @@ function scoreLabelEvidence(
 
   if (label) {
     if (label === query) {
-      evidence.push({ type: "exact_label", score: 0.25, objectId: target.id })
+      evidence.push({ type: "exact_label", score: weights.exactLabel, objectId: target.id })
     } else if (label.includes(query) || query.includes(label)) {
       evidence.push({
         type: "text_contains",
-        score: 0.14,
+        score: weights.labelContains,
         objectId: target.id,
         detail: "label_contains",
       })
@@ -318,11 +414,11 @@ function scoreLabelEvidence(
     const normalizedAlias = normalize(alias)
     if (!normalizedAlias) continue
     if (normalizedAlias === query) {
-      evidence.push({ type: "exact_alias", score: 0.22, objectId: target.id })
+      evidence.push({ type: "exact_alias", score: weights.exactAlias, objectId: target.id })
     } else if (normalizedAlias.includes(query) || query.includes(normalizedAlias)) {
       evidence.push({
         type: "text_contains",
-        score: 0.12,
+        score: weights.aliasContains,
         objectId: target.id,
         detail: "alias_contains",
       })
@@ -330,6 +426,76 @@ function scoreLabelEvidence(
   }
 
   return evidence
+}
+
+function resolveVisibleOrderOrdinalTarget(
+  snapshot: InteractionSnapshot,
+  index: number,
+  scopeHint: string | undefined
+): InteractionObject | undefined {
+  if (index < 1) return undefined
+  return snapshot.visibleObjects
+    .filter((object) => object.type !== "page")
+    .filter((object) => matchesOrdinalScopeHint(object, scopeHint))
+    .at(index - 1)
+}
+
+function matchesOrdinalScopeHint(
+  object: InteractionObject,
+  scopeHint: string | undefined
+): boolean {
+  if (!scopeHint) return true
+  const query = normalize(scopeHint)
+  if (!query) return true
+  return [
+    object.role,
+    object.type,
+    object.entity?.type,
+    object.label,
+    ...(object.aliases ?? []),
+  ]
+    .filter((value): value is string => typeof value === "string")
+    .some((value) => {
+      const normalized = normalize(value)
+      return normalized.includes(query) || query.includes(normalized)
+    })
+}
+
+function isRecentFocusTarget(
+  timestamp: number,
+  referenceAt: number,
+  weights: FusionWeights
+): boolean {
+  if (referenceAt <= 0) return true
+  return referenceAt - timestamp <= weights.recentGuiTargetMaxAgeMs
+}
+
+function matchesDeicticExpression(object: InteractionObject, expression: string): boolean {
+  const normalized = normalize(expression)
+  if (!normalized) return true
+  if (/^(这个|这|那个|那|它|this|that|it)$/.test(normalized)) return true
+
+  if (/按钮|按键|button/.test(normalized)) {
+    return ["button", "menuitem", "command_item", "tab"].includes(object.role)
+  }
+  if (/行|项|条|任务|todo|item|row/.test(normalized)) {
+    return object.role === "list_item" || object.role === "row" || object.entity?.type === "task"
+  }
+  if (/输入框|文本框|搜索框|input|field|textbox|search/.test(normalized)) {
+    return ["textbox", "searchbox", "combobox"].includes(object.role)
+  }
+  if (/选项|option/.test(normalized)) {
+    return object.role === "option"
+  }
+  if (/开关|switch/.test(normalized)) {
+    return object.role === "switch"
+  }
+  if (/弹窗|对话框|dialog|modal/.test(normalized)) {
+    return object.role === "dialog"
+  }
+
+  const entityType = object.entity?.type
+  return entityType ? normalized.includes(normalize(entityType)) : true
 }
 
 function hardReject(
@@ -373,7 +539,8 @@ function hardReject(
 }
 
 function dedupeCandidates(
-  candidates: RankedInteractionCandidate[]
+  candidates: RankedInteractionCandidate[],
+  hypothesisConfidence: Map<string, number>
 ): RankedInteractionCandidate[] {
   const byKey = new Map<string, RankedInteractionCandidate>()
   for (const candidate of candidates) {
@@ -383,8 +550,15 @@ function dedupeCandidates(
       byKey.set(key, candidate)
       continue
     }
+    const winner =
+      candidate.score > existing.score ||
+      (candidate.score === existing.score &&
+        (hypothesisConfidence.get(candidate.hypothesisId) ?? 0) >
+          (hypothesisConfidence.get(existing.hypothesisId) ?? 0))
+        ? candidate
+        : existing
     byKey.set(key, {
-      ...existing,
+      ...winner,
       score: Math.max(existing.score, candidate.score),
       evidence: mergeEvidence(existing.evidence, candidate.evidence),
       rejected: existing.rejected && !candidate.rejected ? undefined : existing.rejected,
@@ -440,6 +614,13 @@ function latestSnapshotEventAt(snapshot: InteractionSnapshot): number {
     (latest, event) => Math.max(latest, event.timestamp),
     0
   )
+}
+
+function resolveFusionWeights(options: FusionRankerOptions = {}): FusionWeights {
+  return {
+    ...defaultFusionWeights,
+    ...options.weights,
+  }
 }
 
 function isFusionContext(input: FusionRankerInput): input is FusionContext {
