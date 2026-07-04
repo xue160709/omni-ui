@@ -35,6 +35,20 @@ The default evidence weights are exposed as `defaultFusionWeights`.
 
 Temporal evidence decays with half-life values. Pointer activation defaults to a short half-life (`pointerActivationHalfLifeMs = 2500`) so a click near the utterance matters more than an old click. Recent target references stop matching after `recentGuiTargetMaxAgeMs`.
 
+## Resolver-mode policy weights
+
+These weights live in `FusionWeights` alongside evidence scores and are configurable through `fusion.weights` on `resolveInteractionTurn()`. Unlike evidence weights, they do not score a specific candidate — they control when the resolver loop short-circuits and how conflicting rule/model hypotheses are reconciled.
+
+| Weight | Default | Meaning |
+| --- | ---: | --- |
+| `ruleFirstShortCircuitMinConfidence` | 0.80 | In `rule-first` mode, once rule hypotheses already produce a `ready` fusion decision, the model resolver group is skipped only if the winning hypothesis's own confidence is at least this value. Prevents skipping the (more expensive, often more accurate) model resolver when the rule match is technically "ready" but low-confidence. |
+| `llmFirstShortCircuitMinConfidence` | 0.70 | Same idea for `llm-first` mode, guarding whether the rule resolver group gets skipped. |
+| `modelFallbackMinConfidence` | 0.70 | In `rule-first` mode, once every resolver has run, an LLM hypothesis at or above this confidence is treated as a trustworthy fallback for turns the rule resolvers could not resolve confidently on their own. |
+| `ruleFallbackDampingFactor` | 0.50 | When the model fallback condition above is met, rule hypotheses are **not discarded** — their confidence is multiplied by this factor before ranking. This keeps them in the pool so a rule candidate backed by strong GUI evidence (focus, selection, a very recent click) can still legitimately outscore the model's guess; it just starts from a disadvantage. |
+| `explicitDomainWinnerMinScore` | 0.999 | A candidate that hits both `explicit_id` and `action_compatibility` evidence and reaches this score is allowed to win outright even if a second candidate is within `minConfidenceMargin`. This exists because manifest-declared domain targets (e.g. a navigation route) frequently share a label with an unrelated raw DOM fallback button (e.g. a nav link with the same visible text); without this rule such pairs would be forced into `needs_clarification` even though the domain target is unambiguous by construction. |
+
+If you disable resolver-mode short-circuiting (`ruleFirstShortCircuitMinConfidence: 0` / `llmFirstShortCircuitMinConfidence: 0`) every configured resolver runs on every turn, which is more expensive but removes any chance of an early exit hiding a better candidate.
+
 ## Decision Thresholds
 
 After scoring and hard rejection, the ranker returns:

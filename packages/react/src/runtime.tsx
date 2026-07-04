@@ -168,7 +168,6 @@ const stateVersionMutationAttributes = new Set([
   "aria-current",
   "aria-activedescendant",
   "checked",
-  "class",
   "data-state",
   "disabled",
   "hidden",
@@ -177,9 +176,12 @@ const stateVersionMutationAttributes = new Set([
   "readonly",
   "required",
   "selected",
-  "style",
   "value",
 ])
+
+// 中文：class/style 高频出现在动画和 CSS-in-JS 场景，单独限流以避免持续动画把渲染频率钉在 60fps。
+// English: class/style churn frequently comes from animations and CSS-in-JS; throttled separately so continuous animation does not pin re-renders at 60fps.
+const REFRESH_BUMP_THROTTLE_MS = 120
 
 function mergeRuntimeBumpMode(
   current: RuntimeBumpMode,
@@ -458,6 +460,32 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
 
     let queuedRuntimeBump = false
     let queuedRuntimeBumpMode: RuntimeBumpMode = "dirty"
+    let lastRefreshBumpAt = 0
+    let refreshThrottleTimer: number | undefined
+    const now = () => root.ownerDocument.defaultView?.performance?.now() ?? Date.now()
+    const applyResolvedBumpMode = (mode: RuntimeBumpMode) => {
+      // 中文："refresh" 常年由 class/style 动画触发，超过节流窗口时先只标脏，尾随定时器再补一次真正的重建。
+      // English: "refresh" is mostly driven by class/style animation churn; once inside the throttle window, mark dirty first and let a trailing timer perform the actual rebuild.
+      if (mode !== "refresh") {
+        applyRuntimeBumpMode(mode, { bumpVersion, markSnapshotDirty, refreshSnapshot })
+        return
+      }
+      const elapsed = now() - lastRefreshBumpAt
+      if (elapsed >= REFRESH_BUMP_THROTTLE_MS) {
+        lastRefreshBumpAt = now()
+        refreshSnapshot()
+        return
+      }
+      markSnapshotDirty()
+      const view = root.ownerDocument.defaultView
+      if (refreshThrottleTimer === undefined && view) {
+        refreshThrottleTimer = view.setTimeout(() => {
+          refreshThrottleTimer = undefined
+          lastRefreshBumpAt = now()
+          refreshSnapshot()
+        }, REFRESH_BUMP_THROTTLE_MS - elapsed)
+      }
+    }
     const scheduleRuntimeBump = (mode: RuntimeBumpMode = "state") => {
       queuedRuntimeBumpMode = mergeRuntimeBumpMode(queuedRuntimeBumpMode, mode)
       if (queuedRuntimeBump) return
@@ -467,22 +495,14 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         queuedRuntimeBump = false
         const nextMode = queuedRuntimeBumpMode
         queuedRuntimeBumpMode = "dirty"
-        applyRuntimeBumpMode(nextMode, {
-          bumpVersion,
-          markSnapshotDirty,
-          refreshSnapshot,
-        })
+        applyResolvedBumpMode(nextMode)
         return
       }
       const run = () => {
         queuedRuntimeBump = false
         const nextMode = queuedRuntimeBumpMode
         queuedRuntimeBumpMode = "dirty"
-        applyRuntimeBumpMode(nextMode, {
-          bumpVersion,
-          markSnapshotDirty,
-          refreshSnapshot,
-        })
+        applyResolvedBumpMode(nextMode)
       }
       if (typeof view.queueMicrotask === "function") {
         view.queueMicrotask(run)
@@ -491,8 +511,11 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       }
     }
 
-    // 中文：结构/语义 DOM 变化会通知 React；表单输入只标记快照 dirty，执行前由 getSnapshot 惰性补建。
-    // English: Structural/semantic DOM changes notify React; form input only marks snapshots dirty for lazy rebuild before execution.
+    // 中文：结构/语义 DOM 变化立即通知 React 并使 stateVersion 失效；class/style 等展示性变化走限流 "refresh"
+    // （重建快照但不使 pending 命令的 anchor 失效）；表单输入只标记快照 dirty，执行前由 getSnapshot 惰性补建。
+    // English: Structural/semantic DOM changes notify React immediately and invalidate stateVersion; cosmetic
+    // changes like class/style use throttled "refresh" (rebuilds the snapshot without invalidating pending
+    // command anchors); form input only marks snapshots dirty for lazy rebuild before execution.
     const observer = new MutationObserver((mutations) => {
       const relevantMutations = mutations.filter(shouldObserveMutation)
       if (relevantMutations.length === 0) return
@@ -605,6 +628,9 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       root.removeEventListener("focusout", handleRuntimeEvent)
       root.removeEventListener("input", handleRuntimeEvent)
       root.removeEventListener("change", handleRuntimeEvent)
+      if (refreshThrottleTimer !== undefined) {
+        root.ownerDocument.defaultView?.clearTimeout(refreshThrottleTimer)
+      }
     }
   }, [bumpVersion, markSnapshotDirty, recordEvent, refreshSnapshot])
 

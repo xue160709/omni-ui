@@ -52,6 +52,11 @@ export type FusionWeights = {
    * English: When the model provides a trustworthy fallback, rule hypotheses are damped by this factor (not dropped), so strong GUI evidence can still let a rule candidate win.
    */
   ruleFallbackDampingFactor: number
+  /**
+   * 中文：显式引用 + 领域 action 兼容性证据同时命中时，跳过“分数太接近需要澄清”检查所需的最低分数。
+   * English: Minimum score required to bypass the "scores too close, needs clarification" check when both explicit-id and action-compatibility evidence hit.
+   */
+  explicitDomainWinnerMinScore: number
 }
 
 export const defaultFusionWeights: FusionWeights = {
@@ -78,6 +83,7 @@ export const defaultFusionWeights: FusionWeights = {
   llmFirstShortCircuitMinConfidence: 0.7,
   modelFallbackMinConfidence: 0.7,
   ruleFallbackDampingFactor: 0.5,
+  explicitDomainWinnerMinScore: 0.999,
 }
 
 export type FusionRankerOptions = {
@@ -168,7 +174,7 @@ export function rankInteractionCandidates(
   if (
     second &&
     top.score - second.score < minConfidenceMargin &&
-    !isPerfectExplicitDomainWinner(top, second)
+    !isPerfectExplicitDomainWinner(top, second, resolveFusionWeights(options))
   ) {
     return {
       status: "needs_clarification",
@@ -196,12 +202,19 @@ export function rankInteractionCandidates(
   }
 }
 
+// 中文：显式引用 + 领域 action 兼容性两条证据同时命中，且分数已顶格，通常意味着这是一个被 manifest/规则明确声明过的
+// 领域目标（如导航路由），而非碰巧同名的裸 DOM 按钮回退项。这类目标不应该因为和一个弱回退候选分数接近就被打回澄清。
+// English: When both explicit-id and action-compatibility evidence hit and the score is already capped, the winner
+// is almost certainly a domain target explicitly declared via manifest/rules (e.g. a navigation route), not a
+// same-labeled raw DOM fallback button. Such a target should not be forced into clarification just because a weak
+// fallback candidate happens to sit close in score.
 function isPerfectExplicitDomainWinner(
   top: RankedInteractionCandidate,
-  second: RankedInteractionCandidate
+  second: RankedInteractionCandidate,
+  weights: FusionWeights
 ): boolean {
   return (
-    top.score >= 0.999 &&
+    top.score >= weights.explicitDomainWinnerMinScore &&
     top.score > second.score &&
     Boolean(top.actionId) &&
     !top.primitiveAction &&

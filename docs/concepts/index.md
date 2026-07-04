@@ -20,6 +20,13 @@ An executor is the app-owned function that performs the action against your exis
 
 The Interaction Snapshot is the current runtime view of the page: visible entities, labels, state, focus, and currently available actions. It is not your full app state or source code.
 
+The React runtime exposes the snapshot two ways, and they are intentionally not always identical:
+
+- `useInteractionSnapshot()` (and the `snapshot` field returned by `useInteractionApi()`) returns the **render-consistent** snapshot. It only updates when a structural or semantic DOM change (or an explicit `invalidateSnapshot()` call) forces a React re-render. Cosmetic changes and keystrokes mark the snapshot dirty without immediately re-rendering, so this value can briefly lag behind the live DOM.
+- `getSnapshot()` returns the **submit-time** snapshot: it always rebuilds from the current DOM first if anything was marked dirty, then returns the result. Every internal call that anchors a command (`resolveText`, `submitVoice`, `dispatchResolution`, `dispatchBatchResolutions`, ...) uses `getSnapshot()`, never the rendered `snapshot` value.
+
+This split exists so that fast, repeated changes (typing, hover-driven class/style churn) do not force a full snapshot rebuild and re-render on every change, while every action still anchors against a fully up-to-date snapshot at the moment it executes. If you are building UI that reflects live snapshot state, use `useInteractionSnapshot()`. If you are writing code that needs the latest possible view of the page before making a decision (e.g. custom pre-submit validation), call `getSnapshot()` instead of reading the hook's return value.
+
 ## Manifest
 
 The App Manifest describes global capabilities such as registered routes and app-level commands. It lets resolvers understand what the app can do without scraping the whole project.

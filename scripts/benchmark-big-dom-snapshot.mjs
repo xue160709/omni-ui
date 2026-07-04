@@ -125,6 +125,7 @@ await React.act(async () => {
 const renderCountAfterInput = metrics.snapshotRenderCount
 const latestSnapshot = metrics.getSnapshot()
 const durationMs = performance.now() - start
+const getComputedStyleCallsDuringInput = computedStyleCalls
 
 const lazySnapshotRebuilds =
   latestSnapshot.snapshotId === initialSnapshot.snapshotId ? 0 : 1
@@ -133,6 +134,33 @@ const totalSnapshotRebuilds = contextSnapshotRebuilds + lazySnapshotRebuilds
 const inputObject = latestSnapshot.visibleObjects.find(
   (object) => object.label === "Bench Input"
 )
+
+// 中文：第二阶段模拟持续的 class/style 动画（如 hover 态或 CSS-in-JS 过渡），验证节流后渲染次数远低于变更次数。
+// English: Second phase simulates continuous class/style animation (hover states, CSS-in-JS transitions),
+// verifying throttled renders stay well below the number of mutations.
+const animationFrameCount = Number(process.env.OMNI_BENCH_ANIMATION_FRAMES ?? 40)
+const animationFrameIntervalMs = Number(process.env.OMNI_BENCH_ANIMATION_INTERVAL_MS ?? 8)
+const refreshThrottleMs = 120
+
+const animatedButton = window.document.querySelectorAll("button")[0]
+if (!animatedButton) throw new Error("Benchmark did not render an animated button target.")
+
+const renderCountBeforeAnimation = metrics.snapshotRenderCount
+computedStyleCalls = 0
+const animationStart = performance.now()
+await React.act(async () => {
+  for (let frame = 1; frame <= animationFrameCount; frame += 1) {
+    animatedButton.className = frame % 2 === 0 ? "is-active" : ""
+    animatedButton.style.transform = `translateX(${frame}px)`
+    await new Promise((resolve) => window.setTimeout(resolve, animationFrameIntervalMs))
+  }
+  await flushRuntime()
+})
+const animationDurationMs = performance.now() - animationStart
+const renderCountAfterAnimation = metrics.snapshotRenderCount
+const renderCountDuringAnimation = renderCountAfterAnimation - renderCountBeforeAnimation
+const maxExpectedAnimationRenders = Math.ceil(animationDurationMs / refreshThrottleMs) + 2
+const getComputedStyleCallsDuringAnimation = computedStyleCalls
 
 await React.act(async () => {
   root.unmount()
@@ -151,8 +179,13 @@ const result = {
   latestStateVersion: latestSnapshot.stateVersion,
   latestEventSequence: latestSnapshot.eventSequence,
   latestInputLength: inputObject?.state?.length,
-  getComputedStyleCalls: computedStyleCalls,
-  getComputedStyleCallsPerInput: Number((computedStyleCalls / inputCount).toFixed(2)),
+  getComputedStyleCalls: getComputedStyleCallsDuringInput,
+  getComputedStyleCallsPerInput: Number((getComputedStyleCallsDuringInput / inputCount).toFixed(2)),
+  animationFrames: animationFrameCount,
+  animationDurationMs: Number(animationDurationMs.toFixed(2)),
+  renderCountDuringAnimation,
+  maxExpectedAnimationRenders,
+  getComputedStyleCallsDuringAnimation,
 }
 
 console.log(JSON.stringify(result, null, 2))
@@ -160,6 +193,14 @@ console.log(JSON.stringify(result, null, 2))
 if (totalSnapshotRebuilds > 2) {
   throw new Error(`Expected snapshot rebuilds <= 2, received ${totalSnapshotRebuilds}.`)
 }
-if (computedStyleCalls > 0) {
-  throw new Error(`Expected no per-key getComputedStyle calls, received ${computedStyleCalls}.`)
+if (getComputedStyleCallsDuringInput > 0) {
+  throw new Error(
+    `Expected no per-key getComputedStyle calls while typing, received ${getComputedStyleCallsDuringInput}.`
+  )
+}
+if (renderCountDuringAnimation > maxExpectedAnimationRenders) {
+  throw new Error(
+    `Expected class/style animation churn to be throttled to <= ${maxExpectedAnimationRenders} renders, ` +
+      `received ${renderCountDuringAnimation} for ${animationFrameCount} frames.`
+  )
 }

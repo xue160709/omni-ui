@@ -426,22 +426,6 @@ export function withForcedDomainConfirmation(
   }
 }
 
-export function shouldRetryConfirmedCommandAfterIrrelevantStateDrift(
-  result: DispatchResult,
-  snapshot: InteractionSnapshot,
-  command: CommandEnvelope,
-  explicitInvalidationVersions: number[]
-): boolean {
-  if (!result.validation || result.validation.ok || result.validation.code !== "state_changed") {
-    return false
-  }
-  return canAcceptConfirmedCommandAfterIrrelevantStateDrift(
-    snapshot,
-    command,
-    explicitInvalidationVersions
-  )
-}
-
 export function canAcceptConfirmedCommandAfterIrrelevantStateDrift(
   snapshot: InteractionSnapshot,
   command: CommandEnvelope,

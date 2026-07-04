@@ -6,21 +6,24 @@
 
 ## M0 — 修复复查新发现（2026-07-04，须在 alpha 发布前处理）
 
-- [ ] **[P0][N1] StrictMode 下 `mountedRef` 永久 false，所有命令失效**
-  - `runtime.tsx:332-347` 卸载 effect 的 setup 阶段补 `mountedRef.current = true`；`voice.ts` 的 `useVoiceAdapter` 同样修复
-  - 补端到端回归测试：`<React.StrictMode>` 包裹 Provider → `submitUtterance` → 断言 executor 被调用（现有 StrictMode 测试只覆盖注册周期）
+- [x] **[P0][N1] StrictMode 下 `mountedRef` 永久 false，所有命令失效**
+  - `runtime.tsx` 卸载 effect 的 setup 阶段补 `mountedRef.current = true`；`voice.ts` 的 `useVoiceAdapter` 同样修复
+  - 新增回归测试 `runtime.test.tsx`：「still resolves and executes commands after the StrictMode double-invoke mount cycle」，修复前用临时禁用验证确认会失败
   - ✅ StrictMode 下提交文本/语音命令可正常解析执行；`useVoiceAdapter` 的 `onTurn`/`onError` 回调正常触发
-- [ ] **[P1][N2] `rule-first` 高置信 LLM 假设整体丢弃规则假设的策略需要复议**
-  - `resolution.ts` 的 `applyResolverModeHypothesisPolicy`：建议由「过滤规则假设」改为「降权」，把裁决留给 fusion 评分
-  - 硬编码 `0.7`（model fallback 阈值）与 `shouldShortCircuitResolverGroup` 的 `0.8`/`0.7` 纳入 `FusionRankerOptions` 可配
-  - ✅ 规则假设 + 强 GUI 证据可胜过中等置信 LLM 假设的用例；阈值文档化
-- [ ] **[P1][N3] `class`/`style` 变更触发最高级 state bump 的性能回退风险**
-  - 评估将 `class`/`style` 从 `"state"` 降为 `"refresh"`，仅当可见性 diff 变化时升级；或增加去抖
-  - `benchmark:big-dom` 补「持续 style 动画 + 输入」混合场景基线
-  - ✅ 高频动画页面上 Provider 重渲染次数有基线约束
-- [ ] **[P2][N4] `isPerfectExplicitDomainWinner` 魔法数（`0.999`）泛化或文档化动机**
-- [ ] **[P2][N5] 删除死代码 `shouldRetryConfirmedCommandAfterIrrelevantStateDrift`**（`runtime-dispatch.ts:429`，已无调用方）
-- [ ] **[P2][N6] 文档化 `useInteractionSnapshot()`（渲染一致视图）与 `getSnapshot()`（最新视图）的双轨语义**
+- [x] **[P1][N2] `rule-first` 高置信 LLM 假设整体丢弃规则假设的策略已改为降权**
+  - `resolution.ts` 的 `applyResolverModeHypothesisPolicy` 改为按 `ruleFallbackDampingFactor`（默认 0.5）衰减规则假设置信度而非丢弃，裁决交给 fusion 评分
+  - `modelFallbackMinConfidence`（0.7）、`ruleFirstShortCircuitMinConfidence`（0.8）、`llmFirstShortCircuitMinConfidence`（0.7）均已纳入 `FusionWeights` / `FusionRankerOptions.weights` 可配
+  - ✅ 规则假设 + 强 GUI 证据仍可在 fusion 中胜过中等置信 LLM 假设；阈值已写入 [fusion-scoring.md](./docs/concepts/fusion-scoring.md#resolver-mode-policy-weights)
+- [x] **[P1][N3] `class`/`style` 变更触发最高级 state bump 的性能回退风险已修复**
+  - `class`/`style` 从 `stateVersionMutationAttributes` 移除（不再触发 `"state"` 级 bump / 不再使 pending 命令 anchor 失效），改走 `"refresh"` 通道
+  - 新增 `REFRESH_BUMP_THROTTLE_MS`（120ms）节流：连续 style/class churn 期间只标记 dirty，由尾随定时器合并成一次真正的 `refreshSnapshot()`
+  - `benchmark:big-dom` 新增「40 帧 style/class 动画」场景并断言渲染次数上限；实测 40 帧、~387ms 动画只产生 1 次渲染（阈值 6）
+  - ✅ 高频动画页面上 Provider 重渲染次数有基线约束（见 `scripts/benchmark-big-dom-snapshot.mjs`）
+- [x] **[P2][N4] `isPerfectExplicitDomainWinner` 魔法数已泛化为可配置权重并写明动机**
+  - 阈值提为 `FusionWeights.explicitDomainWinnerMinScore`（默认 0.999），函数增加中英文注释说明「manifest 声明的领域目标 vs 同名裸 DOM 回退按钮」场景
+  - 复查时曾误判此特例为「非必要」，经临时禁用后跑全量测试证实它是 1 个 core 测试 + demo-todo 2 个聊天机器人导航测试的必要条件，因此选择泛化而非删除
+- [x] **[P2][N5] 已删除死代码 `shouldRetryConfirmedCommandAfterIrrelevantStateDrift`**（`runtime-dispatch.ts`，确认无内部调用方且未出现在任何公开导出中）
+- [x] **[P2][N6] 已在 [concepts/index.md](./docs/concepts/index.md#snapshot) 文档化 `useInteractionSnapshot()`（渲染一致视图）与 `getSnapshot()`（提交时最新视图）的双轨语义**
 
 ## M1 — 发布可用性（目标：alpha 可被真实项目安装使用）
 
