@@ -1,10 +1,18 @@
 # 连续交互接入与待办走查
 
+## 在设置页连接模型
+
+运行 `npm run dev`，打开终端显示的 Todo 地址，进入「设置」。填写 API URL、模型 ID 和 API Key，点「保存」后打开 Chatbot 发送消息。默认使用硅基流动的 `https://api.siliconflow.cn/v1` 和 `MiniMaxAI/MiniMax-M2.5`。未配置模型时仍可使用本地规则。
+
+接口需兼容 OpenAI Chat Completions。只填域名时会追加 `/v1/chat/completions`，填写带路径的基础地址时会追加 `/chat/completions`，也可以直接填完整请求地址。远端服务需使用 HTTPS，本机回环地址可使用 HTTP。不要在地址中放入密钥或查询参数。
+
+配置保存在当前浏览器的 localStorage 中，按站点和端口隔离。切换请求地址后需重新填写密钥，保存新的连接配置会开启新对话。仅默认硅基流动接口可在页面密钥留空时使用服务端的 `SILICONFLOW_API_KEY`。配置表单不进入模型的页面快照。普通开发模式使用 Web Speech，语音数据的处理方式取决于浏览器。
+
 ## 本机模型与语音
 
 已配置的 Apple Silicon 工作区在仓库根目录运行 `npm run dev:local`，打开命令行显示的地址，进入待办，打开 Chatbot。页面顶部显示具体模型名。使用“语音输入”开始录音，点“完成录音”后核对转写，按发送。也可从“导入语音”选择 30 秒内、12 MB 以内的浏览器支持的音频。转写先进入草稿。推理时说“停止”可以打断回复。用 Ctrl+C 停止服务。
 
-[启动脚本](../../apps/demo-todo/scripts/local-demo.mjs)使用回环地址，先检查 MLX 健康状态，再启动 Vite。语音在浏览器解码成 16 kHz 单声道 PCM，传到本机 [SenseVoice 识别器](../../apps/demo-todo/scripts/sensevoice.py)，服务不保存录音。模型和识别器仅用于本地开发。原有 `npm run dev` 保留 Web Speech 和 SiliconFlow 配置，未配置模型时仍可使用本地规则。默认浏览器语音服务的数据处理取决于浏览器。
+[启动脚本](../../apps/demo-todo/scripts/local-demo.mjs)使用回环地址，先检查 MLX 健康状态，再启动 Vite。语音在浏览器解码成 16 kHz 单声道 PCM，传到本机 [SenseVoice 识别器](../../apps/demo-todo/scripts/sensevoice.py)，服务不保存录音。模型和识别器仅用于本地开发。此模式固定使用本机 MLX，无需填写 API Key。
 
 其他机器需自行准备以下资源，本仓库不包含权重或 Python 环境。
 

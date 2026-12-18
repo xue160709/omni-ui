@@ -52,6 +52,7 @@ stateDiagram-v2
   executing --> committed
   executing --> pending
   executing --> noop
+  executing --> rejected
   executing --> failed
   executing --> cancelled
 

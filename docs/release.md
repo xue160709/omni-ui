@@ -1,8 +1,26 @@
 # Release
 
-OmniUI is currently alpha. Package versions are `0.1.0`; release notes stay in `CHANGELOG.md` under `Unreleased` until a GitHub Release and npm publication are prepared.
+OmniUI is currently alpha. The package version is `0.2.1`. See the [changelog](../CHANGELOG.md) for changes to behavior and integration.
 
 Package versions and protocol versions are separate. A package can ship `0.x` releases while `@xue160709/omni-ui-core/protocol` exposes protocol serialization version `1.0` for ResolutionBundle, CommandEnvelope, and DispatchResult envelopes.
+
+## Upgrading from 0.1.0
+
+Most existing React applications need only `npm install @xue160709/omni-ui-react@0.2.1`. Applications that already depend on all three packages should update them in one install. The old shadcn package pins the old React SDK. The new React SDK needs its matching Core dependency.
+
+```sh
+npm install --save-exact @xue160709/omni-ui-core@0.2.1 @xue160709/omni-ui-react@0.2.1 @xue160709/omni-ui-shadcn@0.2.1
+npm ls @xue160709/omni-ui-core @xue160709/omni-ui-react @xue160709/omni-ui-shadcn
+node --input-type=module -e 'import { useAiBridge } from "@xue160709/omni-ui-react/ai-bridge"; console.log(typeof useAiBridge)'
+```
+
+- Replace temporary file dependencies and source aliases. Refresh the consumer lockfile and verify the installed versions. Import the optional hook from `@xue160709/omni-ui-react/ai-bridge`.
+- Check each model-callable action. Set `modelCallable: true` only where appropriate. Keep an explicit action allowlist, local parameter schemas and server-side authorization. An empty allowlist blocks all actions.
+- Declare a risk level on each model action. An explicit risk allowlist excludes actions without a classification. Otherwise AI Bridge treats those actions as medium risk and asks for approval.
+- The assistant parser assigns no positive confidence to unscored JSON or XML proposals. Supply a number in the range 0–1 for policy checks. The separate AI Bridge accepts a host-validated proposal and does not score language understanding.
+- Batch preflight rejects the whole request if confirmation is needed. Submit and confirm those commands individually. After best-effort dispatch, use the individual results to distinguish completed writes from failures before retrying.
+- When adapting an existing resolver, keep its confidence threshold and target consistency checks before passing a proposal to the bridge. Proposal validation does not guarantee the model understood the user.
+- Discard pending commands on upgrade. Bind confirmation to a specific turn and request a fresh proposal when the target or checked inputs change. Use `requestId` to reconcile a pending write before retrying.
 
 ## Module Format
 
@@ -18,17 +36,11 @@ Runtime packages are published as pure ESM. They expose `.js` ESM files and `.d.
 
 ## Release Flow
 
-```text
-1. Confirm version status
-2. Run verify:release
-3. Generate or review changeset
-4. Build packages
-5. Run npm pack package-consumer validation
-6. Publish npm packages
-7. Create GitHub Release
-8. Update CHANGELOG
-9. Check README badges and documentation versions
-```
+1. Align the three package versions, workspace dependencies, lockfile, installation examples and changelog. Run `npm run verify:release` before merging to `main`.
+2. Open [Publish OmniUI to npm](https://github.com/xue160709/omni-ui/actions/workflows/publish.yml) on `main`. Leave the version blank for a rehearsal. Enter the exact stable version only when ready to publish all three packages.
+3. The workflow verifies and uploads the tested tarballs. The publish job uses the `npm` environment and OIDC to publish Core, React and shadcn in order. Each package must trust `xue160709/omni-ui`, workflow `publish.yml`, environment `npm`, with direct publishing enabled.
+4. Allow up to five minutes per package for the registry index to update. If a job times out after an upload, check the public version and integrity before rerunning failed jobs. The workflow skips identical published versions and stops on a mismatch.
+5. Verify `latest`, install from npm in a fresh project, run `npm audit signatures` and check the provenance against the release commit. Record the results in the release notes.
 
 ## Verification
 
@@ -47,7 +59,7 @@ npm run verify:release
 - shadcn registry tests and registry build
 - `examples/react-vite-minimal` typecheck and build
 - Native Node ESM imports for public package subpaths
-- `npm pack` package-consumer validation for runtime packages
+- Isolated installation of all three tarballs, ESM imports and strict TypeScript checks for a Bridge consumer under Bundler, NodeNext and Node16 resolution
 - Public API review against `docs/reference/public-api.md`
 
 Focused commands:

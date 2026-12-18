@@ -4,9 +4,7 @@ import react from "@vitejs/plugin-react"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
 import { defineConfig, loadEnv, type Plugin } from "vite"
-
-const siliconFlowUrl = "https://api.siliconflow.cn/v1/chat/completions"
-const defaultModel = "MiniMaxAI/MiniMax-M2.5"
+import { chatEndpoint, defaultEndpoint, defaultModel } from "./src/chat-config"
 
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, __dirname, "")
@@ -26,7 +24,7 @@ export default defineConfig(({ mode, command }) => {
           .filter(f => f.isFile() && f.name.endsWith(".wav") && statSync(path.join(env.OMNI_SAMPLE_DIR, f.name)).size <= 2_000_000).slice(0, 12)
           .map(f => [f.name, readFileSync(path.join(env.OMNI_SAMPLE_DIR, f.name)).toString("base64")])) : {}),
     },
-    plugins: [react(), siliconFlowChatPlugin(() => apiKey, local ? localPort : undefined, speech, env.OMNI_PYTHON || "python3")],
+    plugins: [react(), todoChatPlugin(() => apiKey, local ? localPort : undefined, speech, env.OMNI_PYTHON || "python3")],
     resolve: usePackageConsumerMode
       ? undefined
       : {
@@ -61,7 +59,7 @@ export default defineConfig(({ mode, command }) => {
   }
 })
 
-function siliconFlowChatPlugin(getApiKey: () => string | undefined, port: number | undefined, speech: string, python: string): Plugin {
+function todoChatPlugin(getApiKey: () => string | undefined, port: number | undefined, speech: string, python: string): Plugin {
   const middleware = async (
     req: IncomingMessage,
     res: ServerResponse,
@@ -99,17 +97,21 @@ function siliconFlowChatPlugin(getApiKey: () => string | undefined, port: number
       child.stdin.end(Buffer.concat(chunks))
       return
     }
-    const requestApiKey = readHeader(req.headers["x-siliconflow-api-key"])
-    const apiKey = requestApiKey || getApiKey()
-    if (!apiKey && !port) {
-      sendJson(res, 400, {
-        error: "未配置 SILICONFLOW_API_KEY",
-      })
-      return
-    }
-
     try {
       const body = await readJsonBody(req)
+      const requested = body.endpoint === undefined ? defaultEndpoint : body.endpoint
+      const endpoint = port ? "http://127.0.0.1:" + port + "/v1/chat/completions"
+        : typeof requested === "string" ? chatEndpoint(requested) : undefined
+      if (!endpoint) return sendJson(res, 400, { error: "无效的模型接口地址" })
+      if (!port && endpoint !== defaultEndpoint &&
+          (!req.headers.origin || req.headers["content-type"]?.split(";")[0] !== "application/json")) {
+        return sendJson(res, 403, { error: "自定义接口仅允许同源 JSON 请求" })
+      }
+
+      // Never forward the server's SiliconFlow credential to a custom endpoint.
+      const requestApiKey = readHeader(req.headers["x-siliconflow-api-key"])?.trim()
+      const apiKey = requestApiKey || (endpoint === defaultEndpoint ? getApiKey() : undefined)
+      if (!apiKey && !port) return sendJson(res, 400, { error: "请先在设置页填写 API Key。" })
       const messages = Array.isArray(body.messages) ? body.messages : []
 
       if (messages.length === 0) {
@@ -119,22 +121,24 @@ function siliconFlowChatPlugin(getApiKey: () => string | undefined, port: number
 
       const controller = new AbortController()
       res.on("close", () => controller.abort())
-      const upstream = await fetch(port ? "http://127.0.0.1:" + port + "/v1/chat/completions" : siliconFlowUrl, {
+      const upstream = await fetch(endpoint, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
         method: "POST",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           ...(!port ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
         body: JSON.stringify({
-          model: port ? "default_model" : typeof body.model === "string" ? body.model : defaultModel,
+          model: port ? "default_model" : typeof body.model === "string" && body.model.trim() ? body.model.trim() : defaultModel,
           messages,
         }),
       })
       const text = await upstream.text()
 
       res.statusCode = upstream.status
-      res.setHeader("Content-Type", upstream.headers.get("content-type") ?? "application/json")
+      res.setHeader("Content-Type", "application/json; charset=utf-8")
+      res.setHeader("Cache-Control", "no-store")
       res.end(text)
     } catch (error) {
       sendJson(res, 500, {
@@ -144,7 +148,7 @@ function siliconFlowChatPlugin(getApiKey: () => string | undefined, port: number
   }
 
   return {
-    name: "siliconflow-chat-proxy",
+    name: "todo-chat-proxy",
     configureServer(server) {
       server.middlewares.use(middleware)
     },

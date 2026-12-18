@@ -4,13 +4,13 @@ This guide mirrors [`examples/react-vite-minimal`](../../examples/react-vite-min
 
 ## 1. Install
 
-For published builds:
+For a React app:
 
 ```bash
-npm install @xue160709/omni-ui-react
+npm install @xue160709/omni-ui-react@0.2.1
 ```
 
-This repository is still alpha. If a package is not published in your npm environment yet, use the repository workflow:
+To test the current source tree using local tarballs, run from the repository root:
 
 ```bash
 npm install

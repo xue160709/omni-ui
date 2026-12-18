@@ -2,6 +2,8 @@
 
 This directory contains the publishable OmniUI packages.
 
+The SDK lives in `core/` and `react/`. [AI Bridge](react/src/ai-bridge/) ships as the optional `@xue160709/omni-ui-react/ai-bridge` export. The [coding skill](../skills/omniui/SKILL.md) lives outside the runtime packages.
+
 ## Package Responsibilities
 
 ### `@xue160709/omni-ui-react`

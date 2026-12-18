@@ -1,0 +1,4 @@
+interface:
+  display_name: "OmniUI Skill"
+  short_description: "为已有 React 页面接入 OmniUI SDK 和可选的 AI Bridge"
+  default_prompt: "使用 $omniui 检查现有页面，复用已有业务动作，完成最小接入并验证。"

@@ -87,9 +87,7 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-  [*] --> prepared
-  prepared --> cancelled : 本地阻止提交
-  prepared --> in_flight : 记录请求标识并交给执行器
+  [*] --> in_flight : 登记请求并交给执行器
   in_flight --> running : 远端受理
   in_flight --> reconciling : 断线或结果不明
   running --> reconciling : 失联或回执矛盾
@@ -103,9 +101,14 @@ stateDiagram-v2
   outcome --> failed
   outcome --> no_change
   outcome --> partial
+  succeeded --> reconciling : 后续终态回执矛盾
+  failed --> reconciling : 后续终态回执矛盾
+  cancelled --> reconciling : 后续终态回执矛盾
+  no_change --> reconciling : 后续终态回执矛盾
+  partial --> reconciling : 后续终态回执矛盾
 ```
 
-取消请求用独立字段 cancelRequestedAt 记录，可同时处于 running 或 reconciling。执行器明确确认未发生效果后才能显示“已取消”。取消请求被拒绝时继续查询原操作。收到成功回执则显示“停止前已完成”。部分写入逐项登记，不能把整批显示为取消成功。仅能确认业务已受理时保留 pending。网络超时、没有观察到页面变化、取消请求已发出，都不能单独证明没有写入。
+本地阻止提交时还没有 Operation 记录。取消请求用独立字段 cancelRequestedAt 记录，可同时处于 running 或 reconciling。执行器明确确认未发生效果后才能显示“已取消”。取消请求被拒绝时继续查询原操作。收到成功回执则显示“停止前已完成”。部分写入逐项登记，不能把整批显示为取消成功。仅能确认业务已受理时保留 pending。网络超时、没有观察到页面变化、取消请求已发出，都不能单独证明没有写入。
 
 取消、查询、补偿由业务显式声明能力。无查询能力时提示用户核实并阻止无依据的重复提交。若业务支持真正的暂停与继续，再为该类操作增加暂停协议。通用“等一下”不承诺暂停已发出的远端请求。
 

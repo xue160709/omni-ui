@@ -758,6 +758,32 @@ textarea:focus {
   color: var(--foreground);
 }
 
+.settings-form,
+.settings-list,
+.settings-list div {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.settings-form input {
+  min-width: 0;
+}
+
+.settings-form p {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.settings-form .muted-copy {
+  margin-top: -4px;
+  margin-bottom: 4px;
+}
+
+.settings-error {
+  color: var(--destructive);
+  font-size: 13px;
+}
+
 .settings-list {
   display: grid;
   gap: 10px;

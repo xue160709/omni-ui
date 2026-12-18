@@ -4,13 +4,13 @@
 
 ## 1. 安装
 
-发布包可用时：
+在 React 项目中安装 SDK。
 
 ```bash
-npm install @xue160709/omni-ui-react
+npm install @xue160709/omni-ui-react@0.2.1
 ```
 
-当前仓库仍是 alpha。如果你的 npm 环境还没有对应发布包，请先在仓库内验证本地 tarball：
+如果需要从源码验证本地包，可在 OmniUI 仓库根目录运行以下命令。
 
 ```bash
 npm install

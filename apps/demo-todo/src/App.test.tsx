@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { App } from "./App"
+import { chatEndpoint } from "./chat-config"
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -325,6 +326,110 @@ describe("mobile todo app", () => {
     expect(window.localStorage.getItem("siliconflow_api_key")).toBe("test-key")
     expect(screen.getByText("已保存到本机")).not.toBeNull()
     expect(screen.getByText("MiniMaxAI/MiniMax-M2.5")).not.toBeNull()
+  })
+
+  it("saves a custom API URL, model and key and uses them after a reload", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ choices: [{ message: { content: "来自新接口的回复" } }] })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    window.localStorage.setItem("siliconflow_api_key", "old-provider-key")
+    window.history.pushState(null, "", "/settings")
+    const view = render(<App />)
+    const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name)
+    const change = (name: string, value: string) => fireEvent.change(field(name), { target: { value } })
+
+    expect(field("API URL").value).toBe("https://api.siliconflow.cn/v1")
+    expect(field("API Key").value).toBe("old-provider-key")
+    change("API URL", "https://api.siliconflow.cn/v1/chat/completions")
+    expect(field("API Key").value).toBe("old-provider-key")
+    change("API URL", "https://gateway.example.com/compatible/v1/")
+    expect(field("API Key").value).toBe("")
+    change("模型", "  demo/model-v2  ")
+    change("API Key", " new-provider-key ")
+    fireEvent.click(screen.getByRole("button", { name: "保存" }))
+    expect(window.localStorage.getItem("siliconflow_api_key")).toBeNull()
+    expect(screen.getByText("已保存到本机")).not.toBeNull()
+    view.unmount()
+    render(<App />)
+
+    expect(field("API URL").value).toBe("https://gateway.example.com/compatible/v1/")
+    expect(field("模型").value).toBe("demo/model-v2")
+    expect(field("API Key").type).toBe("password")
+    expect(field("API Key").value).toBe("new-provider-key")
+    fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "你好" } })
+    fireEvent.click(screen.getByRole("button", { name: "发送" }))
+    expect(await screen.findByText("来自新接口的回复")).not.toBeNull()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("/api/chat")
+    expect(init.headers).toMatchObject({ "x-siliconflow-api-key": "new-provider-key" })
+    const body = JSON.parse(String(init.body))
+    expect(body.endpoint).toBe("https://gateway.example.com/compatible/v1/chat/completions")
+    expect(body.model).toBe("demo/model-v2")
+    expect(String(init.body)).not.toContain("provider-key")
+    expect(JSON.stringify(body.messages)).not.toContain("gateway.example.com")
+  })
+
+  it("switches services on save without carrying over chat history or the previous key", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
+      Response.json({ choices: [{ message: { content: "本次回复" } }] })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    window.localStorage.setItem("siliconflow_api_key", "old-key")
+    window.history.pushState(null, "", "/settings")
+    render(<App />)
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
+    const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } })
+    click("Chatbot")
+    change("消息", "上一段对话的内容")
+    click("发送")
+    expect(await screen.findByText("本次回复")).not.toBeNull()
+    click("关闭 Chatbot")
+    change("API URL", "https://another.example.com/v1")
+    change("模型", "another-model")
+    change("API Key", "another-key")
+    click("保存")
+    click("Chatbot")
+    expect(screen.queryByText("本次回复")).toBeNull()
+    change("消息", "你好")
+    click("发送")
+    expect(await screen.findByText("本次回复")).not.toBeNull()
+    const init = fetchMock.mock.calls[1][1]
+    expect(init.headers).toMatchObject({ "x-siliconflow-api-key": "another-key" })
+    expect(String(init.body)).not.toContain("上一段对话的内容")
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      endpoint: "https://another.example.com/v1/chat/completions",
+      model: "another-model",
+    })
+  })
+
+  it("keeps saved settings intact when the URL or model is invalid", () => {
+    window.localStorage.setItem("siliconflow_api_key", "original-key")
+    window.history.pushState(null, "", "/settings")
+    render(<App />)
+    const save = screen.getByRole("button", { name: "保存" })
+    const url = screen.getByLabelText("API URL")
+    fireEvent.change(url, { target: { value: "http://remote.example.com/v1" } })
+    fireEvent.click(save)
+    expect(screen.getByRole("alert").textContent).toContain("HTTPS")
+    fireEvent.change(url, { target: { value: "http://localhost:8080/v1" } })
+    fireEvent.change(screen.getByLabelText("模型"), { target: { value: "  " } })
+    fireEvent.click(save)
+    expect(screen.getByRole("alert").textContent).toContain("请填写模型")
+    expect(window.localStorage.getItem("siliconflow_api_key")).toBe("original-key")
+    expect(window.localStorage.getItem("omni_todo_chat_config")).toBeNull()
+  })
+
+  it("normalizes base URLs and complete chat endpoints without accepting embedded secrets", () => {
+    const target = "https://gateway.example.com/v1/chat/completions"
+    for (const url of ["https://gateway.example.com", "https://gateway.example.com/v1/", target, target + "/"]) {
+      expect(chatEndpoint(url)).toBe(target)
+    }
+    expect(chatEndpoint("http://127.0.0.1:8080/api")).toBe("http://127.0.0.1:8080/api/chat/completions")
+    for (const url of ["https:host", "https://user:pass@host/v1", "http://host", target + "?key=secret", target + "#key"]) {
+      expect(chatEndpoint(url)).toBeUndefined()
+    }
   })
 
   it("opens the floating chatbot from the bottom tab", () => {
