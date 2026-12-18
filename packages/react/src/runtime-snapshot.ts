@@ -1,5 +1,5 @@
 import type { InteractionObject } from "@xue160709/omni-ui-core/advanced"
-import { getElementLabel, isDisabled, isElementVisible } from "./dom"
+import { getElementLabel, getPublicElementText, isDisabled, isElementVisible, isSensitiveElement } from "./dom"
 import type { RegisteredGroup, RegisteredNode } from "./runtime-types"
 
 export function resolveRegisteredNodeLabel(node: RegisteredNode): string | undefined {
@@ -139,7 +139,7 @@ function inferGroupState(
         element instanceof HTMLInputElement && element.type === "checkbox"
     )
 
-  if (group.role === "list_item" && checkbox) {
+  if (group.role === "list_item" && checkbox && !isSensitiveElement(checkbox)) {
     state.completed = checkbox.checked
   }
 
@@ -147,13 +147,13 @@ function inferGroupState(
     state[`${group.entity.type}Id`] = group.entity.id
   }
 
-  if (group.role === "form_field") {
+  if (group.role === "form_field" && !isSensitiveElement(group.element)) {
     const control = children
       .map((childId) => elementMap.get(childId))
       .find((element): element is HTMLElement => Boolean(element && isFormControl(element)))
     const message = children
       .map((childId) => elementMap.get(childId))
-      .map((element) => element?.textContent?.replace(/\s+/g, " ").trim())
+      .map(element => element && !isFormControl(element) ? getPublicElementText(element) : undefined)
       .find((text) => text && text !== group.label)
 
     if (control) state.controlRole = control.dataset.mmRole ?? control.getAttribute("role") ?? control.tagName.toLowerCase()
@@ -265,6 +265,7 @@ export function readInputEventValue(target: EventTarget | null): Record<string, 
     target instanceof HTMLTextAreaElement ||
     target instanceof HTMLSelectElement
   ) {
+    if (isSensitiveElement(target)) return undefined
     return {
       value: target.value,
       inputType: target instanceof HTMLInputElement ? target.type : target.tagName.toLowerCase(),

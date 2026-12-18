@@ -87,6 +87,12 @@ export type SubmitTurnDispatchOptions = Pick<
   "forceConfirmation" | "confirmedActionId"
 >
 
+export type ConfirmTurnOptions = {
+  /** A trusted UI may shorten the provider deadline and bind its reviewed schema output. */
+  expiresAt?: number
+  confirmedParams?: Readonly<Record<string, unknown>>
+}
+
 export type RuntimeContextValue = {
   operations?: import("@xue160709/omni-ui-core").OperationLedger
   snapshot: InteractionSnapshot
@@ -98,7 +104,7 @@ export type RuntimeContextValue = {
   submitVoice: (input: VoiceInput) => Promise<InteractionTurn>
   submitTurn: (turnId: string) => Promise<InteractionTurn>
   trySubmitTurn: (turnId: string) => Promise<SubmitTurnResult>
-  confirmTurn: (turnId: string) => Promise<DispatchResult>
+  confirmTurn: (turnId: string, options?: ConfirmTurnOptions) => Promise<DispatchResult>
   cancelTurn: (turnId: string, reason?: string) => void
   resolveText: (text: string) => Promise<InteractionResolutionResult>
   dispatchResolution: (

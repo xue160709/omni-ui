@@ -411,7 +411,7 @@ function cloneSerializableValue(
   path: string,
   seen = new WeakSet<object>()
 ): unknown {
-  if (value == null) return value
+  if (value === null) return value
 
   if (typeof value === "string" || typeof value === "boolean") return value
 
@@ -438,7 +438,7 @@ function cloneSerializableValue(
       throw new CommandSerializationError(`${path} contains a circular reference.`)
     }
     seen.add(value)
-    const output = value.map((item, index) =>
+    const output = Array.from(value, (item, index) =>
       cloneSerializableValue(item, `${path}[${index}]`, seen)
     )
     seen.delete(value)
@@ -457,6 +457,9 @@ function cloneSerializableValue(
     Object.keys(value)
       .sort()
       .forEach((key) => {
+        // Omitted optional properties and the execution payload must have the same JSON shape.
+        if (value[key] === undefined) return
+        if (key === "__proto__") throw new CommandSerializationError(`${path} contains an unsafe key.`)
         output[key] = cloneSerializableValue(
           (value as Record<string, unknown>)[key],
           `${path}.${key}`,

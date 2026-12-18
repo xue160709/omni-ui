@@ -1,6 +1,12 @@
 import { actionMatchesObject } from "./action-registry"
 import { confirmationGrantMatchesCommand } from "./confirmation"
-import { createDecisionBinding, fingerprintInteractionStateKey, interactionObjectIdentity } from "./command"
+import {
+  cloneSerializableCommandParams,
+  createDecisionBinding,
+  fingerprintInteractionStateKey,
+  interactionObjectIdentity,
+  stableStringify,
+} from "./command"
 import { normalizePrimitiveActions } from "./primitive"
 import { safeParseRuntimeSchema } from "./schema"
 import { validateCommandScope } from "./scope"
@@ -39,6 +45,10 @@ export type DispatchCommandOptions = {
   candidate?: ResolvedInteraction
   utterance?: string
   confirmation?: ConfirmationGrant
+  /** @internal A trusted local UI can capture the schema output when a grant is required. */
+  onConfirmationParams?: (params: Readonly<Record<string, unknown>>) => void
+  /** If present, the schema must still yield exactly the parameters shown for approval. */
+  confirmedParams?: Readonly<Record<string, unknown>>
   executePrimitive?: PrimitiveExecutor
   getSnapshot?: () => InteractionSnapshot
   conflictLock?: CommandConflictLock
@@ -80,6 +90,7 @@ export async function dispatchCommand(
       at: Date.now(),
       validation,
     })
+    if (validation.code === "confirmation_required") options.onConfirmationParams?.(params)
     return createRejectedResult(command, validation)
   }
   emitPhase(options, {
@@ -273,7 +284,7 @@ export async function dispatchCommand(
 }
 
 type ValidationOptions = Pick<DispatchCommandOptions,
-  "candidate" | "utterance" | "confirmation" | "allowIrrelevantAnchorStateDrift" | "policyAdapter">
+  "candidate" | "utterance" | "confirmation" | "confirmedParams" | "allowIrrelevantAnchorStateDrift" | "policyAdapter">
 
 export function validateCommand(
   snapshot: InteractionSnapshot,
@@ -416,6 +427,7 @@ async function validateCommandContent(
     }
   }
 
+  let params = command.params
   if (spec.paramsSchema) {
     const parsed = safeParseRuntimeSchema(spec.paramsSchema, command.params)
     if (!parsed.success) {
@@ -425,8 +437,24 @@ async function validateCommandContent(
         reason: "操作参数不符合 schema",
       }
     }
-    onParsed?.(parsed.data)
+    try {
+      // Both instant and confirmed actions receive the same JSON representation.
+      params = cloneSerializableCommandParams(parsed.data)
+    } catch {
+      return { ok: false, code: "invalid_params", reason: "操作参数无法序列化。" }
+    }
   }
+  if (options.confirmedParams) {
+    try {
+      // Neither a mutable schema result nor the caller's preview can replace the checked payload during authorization.
+      if (stableStringify(params) !== stableStringify(options.confirmedParams)) {
+        return { ok: false, code: "confirmation_mismatch", reason: "操作参数已变化，请重新确认。" }
+      }
+    } catch {
+      return { ok: false, code: "invalid_params", reason: "无法核对确认参数。" }
+    }
+  }
+  onParsed?.(params)
 
   const requiresConfirmation = spec.confirmation?.required ?? spec.requiresConfirmation
   if (requiresConfirmation) {
@@ -711,10 +739,30 @@ export function validateBeforeExecution(
   if (!enabled.ok) return enabled
   if (command.kind === "domain") {
     const live = current.actionSpecs[command.actionId]
-    if (!live || live.execute !== spec?.execute || live.authorize !== spec?.authorize ||
+    if (!spec || !live || live.execute !== spec.execute || live.authorize !== spec.authorize ||
+        live.paramsSchema !== spec.paramsSchema || live.executeScope !== spec.executeScope ||
         !actionMatchesObject(live, target) || !target.actions?.includes(command.actionId)) {
       return { ok: false, code: "capability_missing", reason: "目标的可用操作已变化" }
     }
+    // A stable executor can outlive a change in permissions while authorization is pending.
+    if ((command.source.modelGenerated && live.modelCallable !== true) ||
+        (command.source.modality === "voice" && live.voiceCallable === false) ||
+        live.risk !== spec.risk) {
+      return { ok: false, code: "policy_denied", reason: "操作权限或风险已变化，请重新发起操作。" }
+    }
+    if (live.confirmation?.required ?? live.requiresConfirmation) {
+      if (!options.confirmation) {
+        return { ok: false, code: "policy_denied", reason: "该操作现在需要确认，请重新发起操作。" }
+      }
+      const grant = validateConfirmationGrant(options.confirmation, command, live.confirmation?.expiresInMs)
+      if (!grant.ok) return grant
+    }
+    if (live.availableWhen && !live.availableWhen({
+      actionId: live.id, target, snapshot: current, candidate: options.candidate, utterance: options.utterance,
+    })) {
+      return { ok: false, code: "unavailable", reason: "当前目标已不支持该操作" }
+    }
+    return validateCommandScope(current, target, live)
   } else if (!normalizePrimitiveActions(target.primitiveActions)?.includes(command.primitiveAction)) {
     return { ok: false, code: "capability_missing", reason: "目标的控件操作已变化" }
   }

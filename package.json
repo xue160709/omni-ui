@@ -16,15 +16,16 @@
     "build": "npm run build:runtime && npm --workspace apps/demo-todo run build",
     "dev": "npm --workspace apps/demo-todo run dev",
     "dev:local": "node apps/demo-todo/scripts/local-demo.mjs",
+    "dev:bridge:local": "npm run build:runtime && node apps/demo-todo/scripts/local-demo.mjs --bridge",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run build:runtime && npm run typecheck --workspaces --if-present",
     "registry:build": "npm run build:registry",
     "verify": "npm run typecheck && npm test && npm run build",
     "verify:registry": "npm --workspace @xue160709/omni-ui-shadcn run test && npm run registry:build",
-    "verify:examples": "npm run build:runtime && npm --workspace examples/react-vite-minimal run typecheck && npm --workspace examples/react-vite-minimal run build && npm --workspace examples/react-llm-confirmation run typecheck && npm --workspace examples/react-llm-confirmation run build",
+    "verify:examples": "npm run build:runtime && npm --workspace examples/react-vite-minimal run typecheck && npm --workspace examples/react-vite-minimal run build && npm --workspace examples/react-llm-confirmation run typecheck && npm --workspace examples/react-llm-confirmation run build && npm --workspace examples/react-ai-bridge run typecheck && npm --workspace examples/react-ai-bridge run build",
     "verify:node-esm": "node scripts/verify-node-esm.mjs",
     "benchmark:big-dom": "npm run build:runtime && node scripts/benchmark-big-dom-snapshot.mjs",
-    "verify:package-consumer": "node -e \"fs.rmSync('/tmp/omni-ui-pack',{recursive:true,force:true});fs.rmSync('/tmp/omni-ui-npm-cache',{recursive:true,force:true});fs.mkdirSync('/tmp/omni-ui-pack',{recursive:true});fs.mkdirSync('/tmp/omni-ui-npm-cache',{recursive:true})\" && npm_config_cache=/tmp/omni-ui-npm-cache npm run build:runtime && node scripts/verify-node-esm.mjs && npm_config_cache=/tmp/omni-ui-npm-cache npm pack --workspace @xue160709/omni-ui-core --pack-destination /tmp/omni-ui-pack && npm_config_cache=/tmp/omni-ui-npm-cache npm pack --workspace @xue160709/omni-ui-react --pack-destination /tmp/omni-ui-pack && node scripts/verify-package-consumer.mjs /tmp/omni-ui-pack && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run typecheck:package-consumer && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run test:package-consumer && npm_config_cache=/tmp/omni-ui-npm-cache npm --workspace apps/demo-todo run build:package-consumer",
+    "verify:package-consumer": "npm run build:runtime && node scripts/pack-release.mjs && npm --workspace apps/demo-todo run typecheck:package-consumer && npm --workspace apps/demo-todo run test:package-consumer && npm --workspace apps/demo-todo run build:package-consumer && OMNIUI_PACKAGE_CONSUMER=1 npm --workspace examples/react-ai-bridge run test",
     "verify:release": "npm run verify && npm run verify:node-esm && npm run verify:registry && npm run verify:examples && npm run verify:package-consumer"
   },
   "devDependencies": {

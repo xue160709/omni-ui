@@ -85,6 +85,10 @@ describe("command envelope", () => {
   })
 
   it("rejects non-serializable command params", () => {
+    expect(() => cloneSerializableCommandParams({ items: [1, undefined] })).toThrow(/not serializable/)
+    expect(() => cloneSerializableCommandParams({ items: Array(2) })).toThrow(/not serializable/)
+    expect(cloneSerializableCommandParams({ items: [1, null], optional: undefined })).toStrictEqual({ items: [1, null] })
+    expect(() => cloneSerializableCommandParams(JSON.parse('{"__proto__":{"name":"x"}}'))).toThrow(/unsafe key/)
     expect(() =>
       cloneSerializableCommandParams({
         todoId: "todo_1",

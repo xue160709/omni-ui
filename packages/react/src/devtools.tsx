@@ -1,6 +1,7 @@
 import {
   canTransitionTurn,
   omniErrorCodes,
+  redactJsonValue,
   type InteractionTrace,
   type InteractionTurn,
   type InteractionTurnStatus,
@@ -116,17 +117,7 @@ function DiagnosticSummary({ diagnostics }: { diagnostics: OmniDevToolsDiagnosti
 }
 
 export function exportSanitizedInteractionTrace(trace: InteractionTrace): string {
-  return JSON.stringify(
-    {
-      ...trace,
-      candidateSummaries: trace.candidateSummaries.map((candidate) => ({
-        ...candidate,
-        evidenceTypes: candidate.evidenceTypes,
-      })),
-    },
-    null,
-    2
-  )
+  return JSON.stringify(redactJsonValue(trace, "$"), null, 2)
 }
 
 export type OmniDevToolsDiagnostic = {

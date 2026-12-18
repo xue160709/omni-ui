@@ -169,7 +169,7 @@ export class TaskSession {
     switch (intent.kind) {
       case "suspend":
       case "detour": {
-        if (!previous) return message(this.paused.length ? "任务已暂停。" : "没有正在进行的任务。")
+        if (previous?.status !== "active") return message(this.paused.length ? "任务已暂停。" : "没有正在进行的任务。")
         if (previous.relation === "undo" || previous.relation === "redo") {
           this.dismiss()
           return message("已停止，历史记录仍可用于撤销或重做。")
@@ -187,6 +187,11 @@ export class TaskSession {
         return message("已停止后续步骤。已完成的修改可用“撤销”恢复。")
       }
       case "resume": {
+        if (!this.paused.length && previous?.status === "completed" && intent.index === undefined) {
+          const draft = previous.draft
+          return message(draft.value !== undefined && this.options.read(draft)?.value === draft.value
+            ? "之前的修改已生效，无需再次执行。" : "之前的操作已结束，对象已变化，请重新指定修改。")
+        }
         if (!this.paused.length) return message("没有可继续的任务。")
         if (intent.index === undefined && this.paused.length > 1) return message("有多个暂停的任务，请说“继续第一个”或指定序号。")
         const index = intent.index ?? 0
@@ -272,7 +277,7 @@ export class TaskSession {
 
   /** Only call with a verified business receipt. A late result cannot reclaim the foreground. */
   commit(plan: TaskPlan, after: FieldSnapshot, effectId = interactionId()) {
-    if (this.received.has(plan.turnId) || after.value !== plan.change.value || this.past.concat(this.future).some(e => e.id === effectId)) return false
+    if (this.received.has(plan.turnId) || after.value !== plan.change.value) return false
     if (plan.relation === "undo" || plan.relation === "redo") {
       const undo = plan.relation === "undo"
       const source = undo ? this.past : this.future
@@ -296,6 +301,7 @@ export class TaskSession {
         }
       }
     } else {
+      if (this.past.concat(this.future).some(e => e.id === effectId)) return false
       this.past.push({ id: effectId, change: plan.change, before: plan.expected, after })
       this.past = this.past.slice(-100)
       this.future = []

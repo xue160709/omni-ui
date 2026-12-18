@@ -11,7 +11,7 @@ import { validConfidence } from "./confidence"
 import { isModelActionRecord, parseStructuredReply } from "./model-reply"
 import { isNegativeOrQuestion } from "./references"
 import { defaultConfidenceMargin, rankInteractionCandidates } from "./fusion"
-import { normalizePrimitiveAction, normalizePrimitiveActions } from "./primitive"
+import { normalizePrimitiveAction } from "./primitive"
 
 export type LlmResolverInput = {
   utterance: string
@@ -128,7 +128,7 @@ export function createLlmResolver(options: CreateLlmResolverOptions): IntentReso
       try {
         const output = await options.complete({
           utterance: redactText(utterance),
-          snapshot: projectSnapshotForModel(snapshot, { enforceModelCallable: false }),
+          snapshot: projectSnapshotForModel(snapshot),
           schema: LLM_RESOLVER_SCHEMA,
           signal,
         })
@@ -139,11 +139,12 @@ export function createLlmResolver(options: CreateLlmResolverOptions): IntentReso
         const candidate = normalizeLlmOutput(output, utterance, options.id ?? "llm")
         return validateLlmResolutionAgainstSnapshot(candidate, snapshot)
       } catch (error) {
+        if (signal?.aborted) throw error
         return {
           status: "unsupported",
           utterance,
           confidence: 0,
-          reason: error instanceof Error ? error.message : "LLM resolver failed",
+          reason: "LLM resolver failed",
           resolverId: options.id ?? "llm",
         }
       }
@@ -390,7 +391,7 @@ export function validateLlmResolutionAgainstSnapshot(
 
   if (resolution.actionId) {
     const knownAction =
-      snapshot.actionSpecs[resolution.actionId]?.modelCallable !== false &&
+      snapshot.actionSpecs[resolution.actionId]?.modelCallable === true &&
       target.actions?.includes(resolution.actionId)
 
     if (!knownAction) {
@@ -406,19 +407,14 @@ export function validateLlmResolutionAgainstSnapshot(
     }
   }
 
-  if (
-    resolution.primitiveAction &&
-    !normalizePrimitiveActions(target.primitiveActions)?.includes(
-      normalizePrimitiveAction(resolution.primitiveAction)
-    )
-  ) {
+  if (resolution.primitiveAction) {
     return {
       status: "unsupported",
       utterance: resolution.utterance,
       intent: resolution.intent,
       targetId: target.id,
       confidence: 0,
-      reason: "LLM resolver referenced a primitiveAction that is not available on the target.",
+      reason: "Model proposals must use a registered model-callable action.",
       resolverId: resolution.resolverId,
     }
   }

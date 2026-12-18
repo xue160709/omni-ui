@@ -84,10 +84,11 @@ function interpret(todos: EditableTodo[], input: string, session: TaskSession, s
 
   if (query) {
     const list = todos.filter(t => t.due === query[1] && !t.completed)
-    if (namesOnly && list.length) return { kind: "reply", detour: !!active, text: list.map(t => t.title).join("、") }
-    return { kind: "reply", detour: !!active, text: query[1] + (list.length
+    const detour = active?.status === "active"
+    if (namesOnly && list.length) return { kind: "reply", detour, text: list.map(t => t.title).join("、") }
+    return { kind: "reply", detour, text: query[1] + (list.length
       ? "待办有" + list.map(t => "「" + t.title + "」").join("、") + "。" : "没有未完成的待办。") +
-      (active ? "已暂停之前的任务，说“继续”可恢复。" : "") }
+      (detour ? "已暂停之前的任务，说“继续”可恢复。" : "") }
   }
   if (/^(?:确认执行|确认|确定)$/.test(text)) return { kind: "reply", text: "没有可确认的修改。" }
   if (/^(?:不要|不用|别|先别|不想|我不想).*(?:完成|修改|删除|改到|改成)/.test(text)) return { kind: "cancel" }

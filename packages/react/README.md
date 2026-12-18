@@ -117,6 +117,12 @@ Executors should return structured results such as `{ status: "changed" }`, `{ s
 
 For model-triggered actions, enable both runtime policy and the action spec (`modelCallable: true`). Risky actions can require confirmation.
 
+## External agents
+
+The optional AI Bridge is available starting in 0.2.0. Upgrade any direct Core or shadcn dependency at the same time.
+
+Use the optional `@xue160709/omni-ui-react/ai-bridge` entry when your app already runs an assistant. Call `useAiBridge()` inside the provider. Start a turn with `bridge.begin({ text })`, share only its serializable `context` with the assistant, and pass the response to `turn.propose(candidate)`. Keep confirmation in your trusted UI. No model client or API key is required by the bridge.
+
 ## More Documentation
 
 - [Quick Start](../../docs/getting-started/quick-start.md)

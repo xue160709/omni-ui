@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest"
 import { createInteractionEventBuffer, sanitizeEventValue } from "../src/advanced"
 
 describe("interaction event buffer", () => {
+  it("masks sensitive speech and nested adapter input before storage", () => {
+    const buffer = createInteractionEventBuffer()
+    const data = { nested: [{ text: "private-input" }, { token: "private-api" }] }
+    const event = buffer.append({ modality: "voice", type: "voice.asr.final",
+      text: "验证码 482910", targetHint: "password=private-hint", value: data })
+    data.nested.push({ text: "private-later" })
+    expect(event.text).toBe("[redacted]")
+    expect(JSON.stringify(buffer.list())).not.toMatch(/private-|482910/)
+  })
   it("keeps events ordered by timestamp and monotonic sequence", () => {
     const buffer = createInteractionEventBuffer({ capacity: 5, ttlMs: 10_000 })
 

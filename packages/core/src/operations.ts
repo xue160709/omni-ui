@@ -43,6 +43,7 @@ export class OperationLedger {
   private readonly key: string
   private readonly cancelling = new Set<string>()
   private readonly querying = new Set<string>()
+  private readonly arbitration = new Set<string>()
   constructor(private readonly options: OperationOptions) {
     if (!options.scope.trim()) throw new Error("Operation scope is required")
     this.key = "omni.operations.v1." + options.scope
@@ -87,18 +88,29 @@ export class OperationLedger {
 
   // Only adapter receipts own the version sequence. Local timeouts and cancellation requests do not.
   receive(requestId: string, receipt: OperationReceipt) {
+    return this.applyReceipt(requestId, receipt)
+  }
+
+  private applyReceipt(requestId: string, receipt: OperationReceipt, queried?: Readonly<OperationRecord>) {
     const op = this.get(requestId)
+    if (this.arbitration.has(requestId) && queried !== op) return false
+    // A fresh authoritative query may reaffirm the last settled version.
+    // Pushes and stale queries never get this exception.
+    const reconfirmed = op && queried === op && op.status === "reconciling" &&
+      !active.has(receipt.status) && receipt.version === op.version
     if (!op || !known.has(receipt.status) || receipt.status === "in_flight" ||
-        !Number.isSafeInteger(receipt.version) || receipt.version <= op.version ||
+        !Number.isSafeInteger(receipt.version) || (receipt.version <= op.version && !reconfirmed) ||
         (op.operationId && receipt.operationId && op.operationId !== receipt.operationId)) return false
     if (!active.has(op.status)) {
-      if (!active.has(receipt.status) && op.status !== receipt.status) {
+      if (!queried && this.options.query && !active.has(receipt.status) && op.status !== receipt.status) {
         // A contradictory push must be arbitrated by the authoritative query endpoint.
+        this.arbitration.add(requestId)
         this.save({ ...op, status: "reconciling" })
         void this.query(requestId)
       }
       return false
     }
+    this.arbitration.delete(requestId)
     this.save({ ...op, version: receipt.version, status: receipt.status,
       operationId: receipt.operationId ?? op.operationId, effectId: receipt.effectId ?? op.effectId })
     return true
@@ -145,9 +157,14 @@ export class OperationLedger {
     if (!op || !active.has(op.status) || !this.options.query || this.querying.has(requestId)) return op
     this.querying.add(requestId)
     try {
-      this.receive(requestId, await this.options.query(op))
-    } catch { this.uncertain(requestId) }
-    finally { this.querying.delete(requestId) }
+      this.applyReceipt(requestId, await this.options.query(op), op)
+    } catch { if (op === this.get(requestId)) this.uncertain(requestId) }
+    finally {
+      this.querying.delete(requestId)
+      // A conflict may have started during a previous poll, even with polling disabled.
+      const current = this.get(requestId)
+      if (current !== op && this.arbitration.has(requestId)) void this.query(requestId)
+    }
     return this.get(requestId)
   }
 

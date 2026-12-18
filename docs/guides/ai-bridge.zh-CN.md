@@ -1,0 +1,123 @@
+# 把现有 AI 助手接到 React 页面
+
+用户点一下「写周报」，说「把这个改到周五」。OmniUI 记录这次指向，应用把当前可操作的对象和动作交给自己的助手。助手返回改期提议，由 OmniUI 复核目标和参数，再调用页面已有的改期函数。假如等待期间用户选了「买牛奶」，旧提议会被拦下。
+
+## 先跑一遍 Todo
+
+安装依赖后，如已按[本机配置](continuous-interaction.zh-CN.md)准备好 MLX 模型和 Python 环境，在项目根目录运行 `npm run dev:bridge:local`。这个示例不需要语音模型。输入“把写周报改到周五”，或选中一条待办后输入“归档这项”。文字和快捷按钮都会请求本机模型。展开结果可对比模型提议、执行回执和共享上下文。模型出错时不会自动切换到模拟回复。
+
+模型负责理解原话。SDK 核对目标、动作、参数和确认状态。示例允许周五和周六，若模型给出一个合法但不符合原意的日期，单靠字段校验无法发现这个偏差。
+
+没有本地模型时，可以运行离线示例。
+
+```sh
+npm run build:runtime
+npm --workspace examples/react-ai-bridge run dev
+```
+
+[离线示例](../../examples/react-ai-bridge/src/App.tsx)用一个延迟返回的本地函数模拟助手。无需密钥、模型下载或后台服务。
+
+1. 选「写周报」，点「改到周五」。只有这一行的日期变化。再点同一指令，检查没有变化的回执。
+2. 点「归档这项」，先取消，再重新发起并确认。确认前页面保留原待办。
+3. 刷新后选「写周报」，点「改到周五」，立即选「买牛奶」。两行都应保持「今天」。
+4. 展开页面上的 JSON，对照本轮共享的上下文和实际回执。
+
+## 已有业务页面要做什么
+
+| 工作 | 应用开发者 | OmniUI |
+| --- | --- | --- |
+| 识别一条待办 | 给现有行一个稳定的对象 ID，绑定业务实体，提供可读标签 | 跟踪可见对象、点选、焦点和页面变化 |
+| 允许哪些操作 | 注册已有函数，明确 `modelCallable: true`、风险、可用条件和权限 | 只提供当前可用且已开放的对象和动作，执行前再核对 |
+| 接受哪些参数 | 用 `paramsSchema` 校验并选出可写字段，用 `paramsFrom` 或执行上下文绑定本地 ID | 解析提议，保留模型来源，走现有调度和校验流程 |
+| 理解用户意图 | 应用选择模型、提示词、上下文历史、重试和超时策略 | 提供可序列化的本轮上下文，拒绝过期或有歧义的提议 |
+| 确认与反馈 | 展示可信确认控件和结果，服务端执行最终鉴权 | 管理一次性提议和确认，返回执行回执 |
+
+已经使用 `MultimodalProvider`、`MultimodalGroup` 和 `useInteractionActions` 的应用可以直接复用这些声明。普通页面需要先建立对象和业务动作的映射。SDK 不会从一个按钮的文案推断它能写哪条数据库记录。
+
+## 连接自己的助手
+
+在 `MultimodalProvider` 里的组件调用 Hook。把示例中的 `myAgent.resolve` 换成应用已有的接口。服务端保管模型密钥。只发送 `turn.context`，把 `turn`、快照、执行函数和确认方法留在页面内。
+
+```tsx
+import { useAiBridge } from "@xue160709/omni-ui-react/ai-bridge"
+
+const bridge = useAiBridge({
+  allowedActionIds: ["todo.move", "todo.archive"],
+  paramHints: { "todo.move": { due: ["周五", "周六"] } },
+})
+
+async function submit(text: string) {
+  const turn = bridge.begin({ text })
+  try {
+    const proposal: unknown = await myAgent.resolve(turn.context)
+    return await turn.propose(proposal)
+  } catch (error) {
+    bridge.cancel(turn.turnId)
+    throw error
+  }
+}
+```
+
+把「写周报」改到周五时，助手只需要返回这条提议。
+
+```json
+{ "action": "todo.move", "target": "todo.report", "params": { "due": "周五" } }
+```
+
+`target` 必须出现在该轮的 `context.targets`，而且该对象的 `actions` 必须包含这个动作。不要把模型返回的业务 ID 直接传给写入接口。应用从 `context.target.entity` 取真实业务记录，服务端再校验操作者和数据版本。`paramHints` 只描述期望格式。只要提议带有非空参数，就要在本地声明 `paramsSchema`，并让解析结果只包含业务允许写入的字段。
+
+默认上下文省略页面路由、业务实体 ID、页面状态和对象状态。需要共享到期日时，可设置 `stateKeys: ["due"]`。页面状态使用单独的 `pageStateKeys`。如果把客户编号直接写进界面对象 ID，它仍会出现在上下文中。标签、别名、动作说明、参数提示和用户原话也可能包含隐私。内置规则只能识别部分敏感字段，发送前仍要按业务要求审查这些内容。
+
+`allowedActionIds` 可以进一步缩小已有动作范围，空数组会关闭所有动作。设置 `allowedRiskLevels` 时，动作需要明确标注允许的风险等级。默认最多提供 80 个可操作对象，`maxObjects` 可以调整上限。超出时优先保留焦点和选中项，`omittedTargetCount` 记录省略的对象数。若助手找不到用户说的对象，请用户先选中该项再开始新一轮。
+
+## 提议状态机
+
+[AI Bridge](../../packages/react/src/ai-bridge/index.ts) 在页面内维护四个阶段。图中的终点表示本次提议结束。业务结果由回执表达。只有通过本地初检的提议才会进入 [SDK 的 Turn 流程](../concepts/turn-lifecycle.md)。
+
+```mermaid
+stateDiagram-v2
+    [*] --> open : begin
+    open --> proposing : propose
+    open --> [*] : 取消或新一轮取代
+    proposing --> [*] : 无需确认或未通过检查
+    proposing --> awaiting_confirmation : 需要用户确认
+    awaiting_confirmation --> [*] : 取消、过期或上下文失效
+    awaiting_confirmation --> confirming : 用户确认并通过复核
+    confirming --> [*] : 返回调度结果
+```
+
+例如，点「归档这项」后收到 `needs_confirmation`，Bridge 停在 `awaiting_confirmation`。点击取消会结束这次提议。用户若改口，使用最新输入重新 `begin`。新一轮会使之前的提议失效，已发出的写入仍须核对业务回执。
+
+## 确认和结果
+
+中、高风险动作和显式要求确认的动作会先返回 `needs_confirmation`。未声明 `risk` 的动作默认按中风险确认。如果配置了 `allowedRiskLevels`，未分级动作会被过滤。用本地组件显示动作、目标和关键参数。确认按钮绑定当前展示的 `turnId`，不要把确认方法注册成模型工具。
+
+`pendingConfirmation.paramsSummary` 只展示提议中由本地校验保留的字段，使用校验后的值，并排除 `paramsFrom` 绑定的业务字段。若业务规则改名或新增了关键字段，请由可信界面自行补充说明。确认时会复核完整参数，校验结果发生变化就要重新发起操作。
+
+```tsx
+const pending = bridge.pendingConfirmation
+return pending && (
+  <section data-mm-ignore="true">
+    <p>确认对「{pending.target.label ?? pending.target.id}」执行「{pending.actionTitle ?? pending.action}」？</p>
+    {typeof pending.paramsSummary?.due === "string" && <p>新到期日为{pending.paramsSummary.due}</p>}
+    <button onClick={async () => showReceipt(await bridge.confirm(pending.turnId))}>确认</button>
+    <button onClick={() => bridge.cancel(pending.turnId)}>取消</button>
+  </section>
+)
+```
+
+每一轮只接受一次提议。若一次点名了多条待办，或名称与序号、指向冲突，请用户重新点选或答复，再用最新输入开启新一轮。默认确认有效期为 30 秒，可用 `confirmationTtlMs` 缩短。异步授权返回后会再次检查期限。取消和新输入能阻止尚未开始的写入，已交给业务系统的写入需要按其实际结果处理。不要用取消替代业务撤销。
+
+| 回执状态 | 给用户的反馈 |
+| --- | --- |
+| `committed` | 执行器报告状态已变化，已配置的后置校验通过 |
+| `noop` | 目标已处于所需状态，未产生新变化 |
+| `needs_clarification` | 需要用户明确指向 |
+| `needs_confirmation` | 等待用户确认，再显示最终回执 |
+| `pending` | 业务系统仍在处理 |
+| `unverified` | 暂时无法核实，包括只返回 `void` 的旧执行器 |
+| `rejected`、`cancelled`、`failed` | 根据拒绝、取消或失败原因处理，避免自动重试写入 |
+
+有异步任务时，在 `MultimodalProvider` 上传入应用的 `operations={ledger}`。执行器返回 `{ status: "pending", operationId }` 后，按 `requestId` 对接服务端回执。通过 `ledger.receive(requestId, { status: "succeeded", version, effectId })` 写入带单调版本的结果，或使用账本的查询能力。用 `useAiBridge({ onOperationSettled })` 观察后续结果，也可调用 `bridge.getReceipt(requestId)`。跨页面恢复、向服务端请求取消和冲突处理见[连续交互指南](continuous-interaction.zh-CN.md)。
+
+这个入口只处理单个业务动作。需要语音时，由应用把最终转写交给 `begin`。对话补充、改口和多步任务由应用维护。语言规则只能拦截部分明显的否定、疑问和指向冲突，重要写入仍应要求明确确认。

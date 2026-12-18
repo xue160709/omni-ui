@@ -65,6 +65,35 @@ function canvas(options: {
 }
 
 describe("continuous runtime", () => {
+  it("reads the latest committed React state when a delayed action finishes", async () => {
+    let control!: ReturnType<typeof useContinuousInteraction>
+    let finish!: () => void
+    let submitted!: Promise<string | undefined>
+    const result = new Promise<void>(resolve => { finish = resolve })
+    function Page({ position }: { position: number }) {
+      useInteractionActions({
+        namespace: "shape",
+        actions: { "shape.move": { executeScope: "object", attachTo: { entityType: "shape" }, risk: "low" } },
+        execute: async () => { await result; return { status: "changed" as const } },
+      })
+      control = useContinuousInteraction({
+        scope: "canvas", read: () => ({ value: position, version: position }),
+        interpret: () => ({ kind: "new", draft: { entityId: "1", field: "x", value: 10 } }),
+        describe: () => "移动到" + position, question: () => "移动多少？",
+        resolve: () => ({ actionId: "shape.move", targetId: "a", params: { x: 10 } }),
+      })
+      return <MultimodalGroup id="a" role="shape" entity={{ type: "shape", id: "1" }}>矩形</MultimodalGroup>
+    }
+    const page = (position: number) => <MultimodalProvider><Page position={position} /></MultimodalProvider>
+    const view = render(page(0))
+    await act(async () => { submitted = control.submit("移动") })
+    view.rerender(page(10))
+    await act(async () => {
+      finish()
+      expect(await submitted).toBe("已移动到10。")
+    })
+    expect(control.session.canUndo).toBe(true)
+  })
   it("applies two distinct increments but never a replayed voice final or an interim transcript", async () => {
     const c = canvas()
     await c.say("向右")

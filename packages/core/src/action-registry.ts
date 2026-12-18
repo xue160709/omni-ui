@@ -197,7 +197,8 @@ export function validateActionRequest(
 
 export function buildActionPayload(
   snapshot: InteractionSnapshot,
-  context: DispatchContext
+  context: DispatchContext,
+  onBoundKeys?: (keys: string[]) => void
 ): ActionPayload {
   // 中文：payload 合并解析器参数和 action spec 映射参数，解析器参数先进入，映射参数可覆盖。
   // English: Payload merges resolver params with spec-mapped params; mapped params can override earlier resolver values.
@@ -220,6 +221,7 @@ export function buildActionPayload(
     typeof spec.paramsFrom === "function"
       ? spec.paramsFrom(actionContext)
       : resolveParamPaths(spec.paramsFrom ?? {}, actionContext)
+  onBoundKeys?.(Object.keys(mappedParams ?? {}))
 
   return {
     ...(context.candidate?.params ?? {}),

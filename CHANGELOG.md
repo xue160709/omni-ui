@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
+
+- Publish Core, React and shadcn from the same verified GitHub Actions build using npm Trusted Publishing. The SDK runtime and public API are unchanged from 0.2.0.
+- React depends on Core 0.2.1. The shadcn registry expects React SDK `^0.2.1`.
+
+## 0.2.0
+
+- Add the optional [React AI Bridge](docs/reference/public-api.md#xue160709omni-ui-reactai-bridge) and [Todo example](examples/react-ai-bridge/).
 
 ### Added
 

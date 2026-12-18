@@ -1,4 +1,4 @@
-import { createDecisionBinding, deepFreeze, stableStringify, type CommandEnvelope, type DecisionBinding, type DispatchResult } from "./command"
+import { createDecisionBinding, deepFreeze, stableStringify, type CommandEnvelope, type DecisionBinding, type DispatchPhaseEvent, type DispatchResult } from "./command"
 import { dispatchCommand, validateBeforeExecution, validateCommand, type DispatchCommandOptions } from "./dispatcher"
 
 export type BatchMode = "atomic" | "best_effort"
@@ -63,7 +63,10 @@ export function buildBatchCommandEnvelope(input: {
 export async function dispatchBatchCommands(
   snapshot: Parameters<typeof validateCommand>[0],
   batch: BatchCommandEnvelope,
-  options: DispatchCommandOptions & { transaction?: ActionTransactionAdapter } = {}
+  options: DispatchCommandOptions & {
+    transaction?: ActionTransactionAdapter
+    onCommandPhase?: (command: CommandEnvelope, phase: DispatchPhaseEvent) => void
+  } = {}
 ): Promise<BatchDispatchResult> {
   const preflight: DispatchResult[] = []
   const expected = buildBatchCommandEnvelope({
@@ -86,6 +89,9 @@ export async function dispatchBatchCommands(
   for (const command of batch.commands) {
     const validation = await validateCommand(snapshot, command, options)
     if (!validation.ok) {
+      const reason = validation.code === "confirmation_required"
+        ? "整批未执行。请单独提交并确认需要授权的操作。"
+        : validation.reason
       preflight.push({
         ok: false,
         status: "rejected",
@@ -94,10 +100,10 @@ export async function dispatchBatchCommands(
         targetId: command.targetId,
         actionId: command.kind === "domain" ? command.actionId : undefined,
         primitiveAction: command.kind === "primitive" ? command.primitiveAction : undefined,
-        validation,
+        validation: { ...validation, reason },
         error: {
           code: validation.code ?? "rejected",
-          message: validation.reason,
+          message: reason,
         },
       })
     }
@@ -170,7 +176,13 @@ export async function dispatchBatchCommands(
 
   const items: DispatchResult[] = []
   for (const command of batch.commands) {
-    items.push(await dispatchCommand(snapshot, command, options))
+    items.push(await dispatchCommand(snapshot, command, {
+      ...options,
+      onPhase: phase => {
+        options.onCommandPhase?.(command, phase)
+        options.onPhase?.(phase)
+      },
+    }))
   }
 
   const ok = items.every((item) => item.ok)

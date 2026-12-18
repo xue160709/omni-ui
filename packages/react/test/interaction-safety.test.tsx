@@ -26,7 +26,7 @@ function workspace(confirmationMs?: number, voiceCallable = true, callModel?: ()
       namespace: "task", execute,
       actions: {
         "task.complete": {
-          attachTo: { entityType: "task" }, executeScope: "object", modelCallable: true, voiceCallable,
+          attachTo: { entityType: "task" }, executeScope: "object", modelCallable: true, voiceCallable, risk: "low",
           confirmation: confirmationMs === undefined ? undefined : { required: true, expiresInMs: confirmationMs },
           paramsFrom: ({ target }) => ({ taskId: target.entity?.id }),
         },

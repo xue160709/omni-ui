@@ -1,5 +1,7 @@
 import { readdir, readFile, stat, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import path from "node:path"
+import ts from "typescript"
 
 const roots = process.argv.slice(2)
 
@@ -22,7 +24,7 @@ async function rewriteDirectory(directory) {
         await rewriteDirectory(fullPath)
         return
       }
-      if (info.isFile() && fullPath.endsWith(".js")) {
+      if (info.isFile() && (fullPath.endsWith(".js") || fullPath.endsWith(".d.ts"))) {
         await rewriteFile(fullPath)
       }
     })
@@ -31,24 +33,38 @@ async function rewriteDirectory(directory) {
 
 async function rewriteFile(filePath) {
   const source = await readFile(filePath, "utf8")
-  const rewritten = source.replace(
-    /((?:from\s*|import\s*\(\s*|import\s*)["'])(\.[^"']+)(["'])/g,
-    (match, prefix, specifier, suffix) => {
-      const nextSpecifier = appendJsExtension(specifier)
-      return nextSpecifier === specifier ? match : `${prefix}${nextSpecifier}${suffix}`
+  const tree = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest)
+  const edits = []
+  function visit(node) {
+    let literal
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) literal = node.moduleSpecifier
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) literal = node.argument.literal
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) literal = node.arguments[0]
+    if (literal && ts.isStringLiteral(literal) && /^\.\.?\//.test(literal.text)) {
+      const next = appendJsExtension(literal.text, filePath)
+      if (next !== literal.text) edits.push([literal.getStart(tree) + 1, literal.end - 1, next])
     }
-  )
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  let rewritten = source
+  for (const [start, end, next] of edits.reverse()) {
+    rewritten = rewritten.slice(0, start) + next + rewritten.slice(end)
+  }
 
   if (rewritten !== source) {
     await writeFile(filePath, rewritten)
   }
 }
 
-function appendJsExtension(specifier) {
+function appendJsExtension(specifier, filePath) {
   const suffixMatch = specifier.match(/([?#].*)$/)
   const suffix = suffixMatch?.[1] ?? ""
   const pathname = suffix ? specifier.slice(0, -suffix.length) : specifier
 
-  if (path.posix.extname(pathname)) return specifier
-  return `${pathname}.js${suffix}`
+  if (/\.(?:[cm]?js|json|css)$/.test(pathname)) return specifier
+  const target = path.resolve(path.dirname(filePath), pathname)
+  if (existsSync(target + ".js")) return `${pathname}.js${suffix}`
+  if (existsSync(path.join(target, "index.js"))) return `${pathname}/index.js${suffix}`
+  throw new Error(`Cannot resolve ${specifier} from ${filePath}`)
 }

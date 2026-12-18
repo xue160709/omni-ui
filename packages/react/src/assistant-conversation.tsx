@@ -206,6 +206,7 @@ export function useAssistantConversation(
       confirming.current = pending.turnId
       setStatus("sending")
       try {
+        const snapshot = interaction.getSnapshot()
         const dispatch = await interaction.confirmTurn(pending.turnId)
         if (!mounted.current || confirming.current !== pending.turnId) return
         optionsRef.current.onDispatch?.(dispatch)
@@ -213,6 +214,7 @@ export function useAssistantConversation(
         const replyContent = formatDispatchConfirmationReply(
           dispatch,
           pending,
+          snapshot,
           optionsRef.current.assistantOptions?.localReply
         )
 
@@ -537,12 +539,17 @@ function summarizeCommandParams(params: Readonly<Record<string, unknown>>): stri
 function formatDispatchConfirmationReply(
   dispatch: DispatchResult,
   pending: PendingAssistantModelAction,
+  snapshot: InteractionSubmitResult["snapshot"],
   localReply?: UseInteractionAssistantOptions["localReply"]
 ): string {
   if (dispatch.ok) {
     const formatter = localReply?.actionReplies?.[pending.actionId]
-    const formatted = formatConfiguredConfirmationReply(formatter, pending)
-    if (formatted) return formatted
+    try {
+      const formatted = formatConfiguredConfirmationReply(formatter, pending, dispatch, snapshot)
+      if (formatted) return formatted
+    } catch {
+      // A presentation error cannot turn a completed write into a failed operation.
+    }
     if (dispatch.status === "committed") return "Action completed."
     if (dispatch.status === "unverified") return "Action submitted."
     if (dispatch.status === "pending") return "Action is pending."
@@ -562,7 +569,9 @@ function formatConfiguredConfirmationReply(
         NonNullable<UseInteractionAssistantOptions["localReply"]>["actionReplies"]
       >[string]
     | undefined,
-  pending: PendingAssistantModelAction
+  pending: PendingAssistantModelAction,
+  dispatch: DispatchResult,
+  snapshot: InteractionSubmitResult["snapshot"]
 ): string | undefined {
   if (!formatter) return undefined
   const targetLabel = pending.summary.targetLabel ? `「${pending.summary.targetLabel}」` : "目标"
@@ -572,8 +581,11 @@ function formatConfiguredConfirmationReply(
       .replace(/\{action\}/g, pending.actionId)
   }
 
-  const reply = formatter({
-    result: undefined as never,
+  const result: InteractionSubmitResult = {
+    snapshot, dispatch, ok: dispatch.ok, executed: dispatch.ok,
+    execution: pending.command.kind === "domain" ? "domain-action" : "primitive-action",
+    target: snapshot.visibleObjects.find(object => object.id === pending.command.targetId),
+    validation: dispatch.validation,
     resolution: {
       status: "resolved",
       utterance: pending.utterance ?? "",
@@ -584,9 +596,14 @@ function formatConfiguredConfirmationReply(
       confidence: 1,
     },
     action: {
-      type: pending.actionId,
       ...pending.command.params,
+      type: pending.actionId,
     },
+  }
+  const reply = formatter({
+    result,
+    resolution: result.resolution,
+    action: result.action,
     actionType: pending.actionId,
     targetLabel,
   })

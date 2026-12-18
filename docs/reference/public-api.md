@@ -50,6 +50,27 @@ Configuration and action helpers re-exported from core:
 
 Common public types include action, resolver, assistant policy, manifest, object, route, voice, validation, and submit-result types used by the functions above.
 
+## `@xue160709/omni-ui-react/ai-bridge`
+
+Use `useAiBridge(options?)` inside `MultimodalProvider` to connect an assistant your application already runs. This optional entry has no model client, transport or conversation store. It accepts a single domain action per turn.
+
+```ts
+const bridge = useAiBridge({ allowedActionIds: ["todo.move", "todo.archive"] })
+
+async function submit(text: string) {
+  const turn = bridge.begin({ text })
+  const candidate: unknown = await myAgent.resolve(turn.context)
+  return turn.propose(candidate)
+}
+```
+
+- Share only the serialized `AiBridgeContext`. It includes the utterance, eligible targets, relevant focus and available actions. Treat labels, identifiers and application-supplied hints as data you are explicitly sharing.
+- An `AiBridgeProposal` contains `action`, `target` and optional JSON object `params`. The target is a UI object ID. Use local `paramsFrom` or the executor's target to identify the business record. Only explicitly `modelCallable` actions are eligible. Register a local `paramsSchema` to accept model parameters.
+- Render `bridge.pendingConfirmation` in trusted UI excluded from the snapshot with `data-mm-ignore="true"`. Only that UI should call `bridge.confirm(turnId)` or `bridge.cancel(turnId)`. Medium, high and unclassified risk actions require approval. An explicit `allowedRiskLevels` filter excludes unclassified actions. A new turn retires the previous proposal. Cancellation cannot undo a write that already happened.
+- Use `AiBridgeReceipt.status` for feedback. Only `committed` indicates a confirmed change. For asynchronous operations supply an `OperationLedger` on the provider, observe `onOperationSettled` or call `bridge.getReceipt(requestId)`. Keep authorization and business validation on your own server.
+
+See the [Todo example with local MLX and offline modes](../../examples/react-ai-bridge/) and [integration guide in Chinese](../guides/ai-bridge.zh-CN.md).
+
 ## `@xue160709/omni-ui-react/voice-web`
 
 - `createWebSpeechAdapter`

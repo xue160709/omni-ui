@@ -30,6 +30,21 @@ function setup() {
 const update = { kind: "new" as const, draft: { ...field, value: "tomorrow" } }
 
 describe("task session", () => {
+  it("accepts the original effect id for reversal without duplicating a completed edit", () => {
+    const { tasks, plan, change } = setup()
+    for (const [index, intent] of [update, { kind: "undo" } as const, { kind: "redo" } as const].entries()) {
+      const current = plan(intent)
+      const after = { value: current.change.value, version: index + 1 }
+      change(after)
+      expect(tasks.commit(current, after, "edit-1")).toBe(true)
+      expect(tasks.commit(current, after, "edit-1")).toBe(false)
+      expect(tasks.canRedo).toBe(intent.kind === "undo")
+    }
+    tasks.step({ kind: "detour" })
+    tasks.step({ kind: "suspend" })
+    expect(tasks.suspended).toEqual([])
+    expect(tasks.canUndo).toBe(true)
+  })
   it("discards a slot value when its field changes", () => {
     const { tasks } = setup()
     tasks.step(update)
@@ -146,6 +161,18 @@ describe("tracked operation boundaries", () => {
     await dispatchCommand(snapshot, command, { signal: controller.signal,
       onPhase: phase => { if (phase.phase === "execution") controller.abort() } })
     expect(execute).not.toHaveBeenCalled()
+  })
+  it.each([true, false])("does not relock a settled resource forever on a conflicting push (query=%s)", async enabled => {
+    const query = vi.fn(async () => ({ version: 2, status: "succeeded" as const }))
+    const ledger = new OperationLedger({ scope: "x", query: enabled ? query : undefined })
+    const op = ledger.begin({ commandId: "c", turnId: "t", actionId: "a", resource: "r" })!
+    expect(ledger.receive(op.requestId, { status: "succeeded", version: 2 })).toBe(true)
+    expect(ledger.receive(op.requestId, { status: "failed", version: 3 })).toBe(false)
+    expect(ledger.receive(op.requestId, { status: "failed", version: 2 })).toBe(false)
+    await Promise.resolve()
+    expect(query).toHaveBeenCalledTimes(enabled ? 1 : 0)
+    expect(ledger.get(op.requestId)).toMatchObject({ version: 2, status: "succeeded" })
+    expect(ledger.locked("r")).toBe(false)
   })
   it("retains the resource across delayed receipts and a reload without replaying the write", async () => {
     const storage = memory()

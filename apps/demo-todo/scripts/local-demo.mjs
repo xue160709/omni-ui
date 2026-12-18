@@ -5,13 +5,18 @@ import { basename, resolve } from "node:path"
 import { setTimeout as wait } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 
-const root = fileURLToPath(new URL("../", import.meta.url))
-const local = resolve(root, "../../.omni-local")
+const bridge = process.argv.includes("--bridge")
+const repo = fileURLToPath(new URL("../../../", import.meta.url))
+const root = resolve(repo, bridge ? "examples/react-ai-bridge" : "apps/demo-todo")
+const local = resolve(repo, ".omni-local")
 const model = process.env.OMNI_MLX_MODEL || (existsSync(local + "/model-path") && readFileSync(local + "/model-path", "utf8").trim())
 const python = process.env.OMNI_PYTHON || local + "/env/bin/python"
 const speech = process.env.OMNI_SENSEVOICE_DIR || local + "/sensevoice"
-if (!model || ![model + "/config.json", python, speech + "/model.int8.onnx", speech + "/tokens.txt"].every(existsSync)) {
-  throw new Error("请按 docs/guides/continuous-interaction.zh-CN.md 配置本地 MLX、Python 和 SenseVoice。")
+if (!model || !existsSync(model + "/config.json") || !existsSync(python)) {
+  throw new Error("请按 docs/guides/continuous-interaction.zh-CN.md 配置本地 MLX 模型和 Python 环境。")
+}
+if (!bridge && ![speech + "/model.int8.onnx", speech + "/tokens.txt"].every(existsSync)) {
+  throw new Error("请按 docs/guides/continuous-interaction.zh-CN.md 配置本地 SenseVoice。")
 }
 
 const host = "127.0.0.1"
@@ -19,8 +24,8 @@ const probe = createServer()
 await new Promise((ok, fail) => probe.once("error", fail).listen(0, host, ok))
 const port = probe.address().port
 await new Promise(ok => probe.close(ok))
-const inference = spawn(python, ["-m", "mlx_lm.server", "--model", model, "--host", host,
-  "--port", String(port), "--temp", "0", "--max-tokens", "512"], {
+const inference = spawn(python, ["-m", "mlx_lm", "server", "--model", model, "--host", host,
+  "--port", String(port), "--temp", "0", "--max-tokens", bridge ? "128" : "512"], {
   env: { ...process.env, HF_HUB_OFFLINE: "1" }, stdio: "inherit",
 })
 let stopping = false
@@ -48,7 +53,7 @@ try {
     Object.assign(process.env, { OMNI_MLX_PORT: String(port), OMNI_MODEL_LABEL: basename(model),
       OMNI_SENSEVOICE_DIR: speech, OMNI_PYTHON: python })
     const { createServer: createVite } = await import("vite")
-    vite = await createVite({ root, server: { host, port: Number(process.env.OMNI_DEMO_PORT || 5173) } })
+    vite = await createVite({ root, server: { host, port: Number(process.env.OMNI_DEMO_PORT || (bridge ? 5194 : 5173)) } })
     if (stopping) await vite.close()
     else {
       await vite.listen()

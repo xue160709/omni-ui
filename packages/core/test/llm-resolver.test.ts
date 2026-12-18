@@ -9,6 +9,36 @@ import {
 } from "../src/advanced"
 
 describe("llm resolver", () => {
+  it("rejects a guessed primitive even if a local button supports it", async () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      visibleObjects: [{ id: "b", type: "raw", role: "button", primitiveActions: ["press"] }],
+    })
+    const resolver = createLlmResolver({
+      complete: () => ({ status: "resolved", targetId: "b", primitiveAction: "press", confidence: 0.95 }),
+    })
+    expect(await resolver.resolve({ utterance: "点击按钮", snapshot })).toMatchObject({ status: "unsupported" })
+  })
+  it("does not show or accept an unregistered model capability, including guessed action ids", async () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      actionSpecs: {
+        "task.private": { id: "task.private", executeScope: "object", attachTo: { entityType: "task" } },
+      },
+      visibleObjects: [{ id: "t", type: "composite", role: "list_item", entity: { type: "task", id: "1" } }],
+    })
+    let projection = ""
+    const resolver = createLlmResolver({
+      complete: input => {
+        projection = JSON.stringify(input.snapshot)
+        return { status: "resolved", targetId: "t", actionId: "task.private", confidence: 1 }
+      },
+    })
+    expect(snapshot.visibleObjects[0].actions).toContain("task.private")
+    expect(await resolver.resolve({ utterance: "修改任务", snapshot })).toMatchObject({ status: "unsupported" })
+    expect(projection).not.toBe("")
+    expect(projection).not.toContain("task.private")
+  })
   it("normalizes target candidates and picks the highest-confidence target", () => {
     expect(
       normalizeLlmOutput(
@@ -79,6 +109,7 @@ describe("llm resolver", () => {
       actionSpecs: {
         "task.complete": {
           id: "task.complete",
+          modelCallable: true,
           attachTo: { entityType: "task" },
           executeScope: "object",
         },
@@ -122,6 +153,7 @@ describe("llm resolver", () => {
       actionSpecs: {
         "task.complete": {
           id: "task.complete",
+          modelCallable: true,
           attachTo: { entityType: "task" },
           executeScope: "object",
         },
@@ -162,6 +194,7 @@ describe("llm resolver", () => {
       actionSpecs: {
         "task.complete": {
           id: "task.complete",
+          modelCallable: true,
           attachTo: { entityType: "task" },
           executeScope: "object",
         },
@@ -203,6 +236,7 @@ describe("llm resolver", () => {
       actionSpecs: {
         "task.complete": {
           id: "task.complete",
+          modelCallable: true,
           attachTo: { entityType: "task" },
           executeScope: "object",
         },
@@ -262,6 +296,7 @@ describe("llm resolver", () => {
       actionSpecs: {
         "task.complete": {
           id: "task.complete",
+          modelCallable: true,
           attachTo: { entityType: "task" },
           executeScope: "object",
         },
@@ -323,6 +358,7 @@ describe("llm resolver", () => {
       actionSpecs: {
         "settings.bluetooth.turnOn": {
           id: "settings.bluetooth.turnOn",
+          modelCallable: true,
           attachTo: { id: "settings.bluetooth" },
           executeScope: "object",
         },

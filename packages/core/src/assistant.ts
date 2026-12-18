@@ -102,9 +102,10 @@ export type CreateAssistantSnapshotContextOptions = {
 // English: The local fast path submits a resolution only when policy allows it; otherwise callers can fall back to model or clarification.
 export function shouldSubmitResolvedInteraction(
   resolution: ResolvedInteraction,
-  policy: LocalExecutionPolicy = {}
+  policy: LocalExecutionPolicy = {},
+  context: InteractionActionPolicyContext = {}
 ): boolean {
-  return validateResolvedInteractionPolicy(resolution, policy).ok
+  return validateResolvedInteractionPolicy(resolution, policy, context).ok
 }
 
 export function validateResolvedInteractionPolicy(
@@ -131,7 +132,8 @@ export function validateResolvedInteractionPolicy(
   }
 
   const minConfidence = policy.minConfidence ?? 0.7
-  if (!Number.isFinite(resolution.confidence) || resolution.confidence < minConfidence || resolution.confidence > 1) {
+  if (!Number.isFinite(minConfidence) || minConfidence < 0 || minConfidence > 1 ||
+      !Number.isFinite(resolution.confidence) || resolution.confidence < minConfidence || resolution.confidence > 1) {
     return {
       ok: false,
       code: "policy_denied",
@@ -145,7 +147,7 @@ export function validateResolvedInteractionPolicy(
 
   const actionAllowed = Boolean(resolution.actionId && policy.allowDomainActions !== false)
   const primitiveAllowed = Boolean(
-    resolution.primitiveAction && policy.allowPrimitiveActions !== false
+    resolution.primitiveAction && context.source !== "model" && policy.allowPrimitiveActions !== false
   )
   if (!actionAllowed && !primitiveAllowed) {
     return {
@@ -176,7 +178,11 @@ export function validateResolvedInteractionPolicy(
   const actionSpec = resolution.actionId
     ? context.snapshot?.actionSpecs[resolution.actionId]
     : undefined
-  const risk = actionSpec?.risk
+  if (resolution.actionId && !actionSpec && (policy.riskLevels !== undefined || policy.requireConfirmationForRisk?.length)) {
+    return { ok: false, code: "policy_denied", reason: "缺少当前操作的风险信息" }
+  }
+  // An unclassified action cannot satisfy an explicit allowlist. Otherwise confirm it as medium risk.
+  const risk = actionSpec ? actionSpec.risk ?? "medium" : undefined
 
   if (context.source === "model" && resolution.actionId && actionSpec?.modelCallable !== true) {
     return {
@@ -186,11 +192,12 @@ export function validateResolvedInteractionPolicy(
     }
   }
 
-  if (risk && policy.riskLevels?.length && !policy.riskLevels.includes(risk)) {
+  if (actionSpec && policy.riskLevels !== undefined &&
+      (!actionSpec.risk || !policy.riskLevels.includes(actionSpec.risk))) {
     return {
       ok: false,
       code: "policy_denied",
-      reason: `${formatPolicySource(context.source)}不允许执行 ${risk} 风险操作`,
+      reason: `${formatPolicySource(context.source)}不允许执行 ${actionSpec.risk ?? "未分级"} 风险操作`,
     }
   }
 
@@ -382,8 +389,7 @@ function normalizeModelResolution(
         : undefined,
     params: isRecord(resolutionSource.params) ? resolutionSource.params : undefined,
     confidence:
-      resolutionSource.confidence === undefined ? 0.9 :
-        typeof resolutionSource.confidence === "number" && Number.isFinite(resolutionSource.confidence)
+      typeof resolutionSource.confidence === "number" && Number.isFinite(resolutionSource.confidence)
           ? resolutionSource.confidence : 0,
     reason: typeof resolutionSource.reason === "string" ? resolutionSource.reason : undefined,
     resolverId: "assistant-llm",
@@ -531,7 +537,7 @@ function parseToolCall(
       actionId: decodeXmlText(invoke[1].trim()),
       targetId,
       params,
-      confidence: 0.9,
+      confidence: 0,
       resolverId: "assistant-llm",
     })
   }

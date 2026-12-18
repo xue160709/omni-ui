@@ -17,6 +17,21 @@ const resolvedComplete: ResolvedInteraction = {
 }
 
 describe("assistant action policy", () => {
+  it("requires a policy snapshot, a classified risk for allowlists and confirmation for unclassified writes", () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1, visibleObjects: [],
+      actionSpecs: { "task.complete": { id: "task.complete", executeScope: "object", modelCallable: true } },
+    })
+    const context = { source: "local", snapshot }
+    expect(shouldSubmitResolvedInteraction(resolvedComplete, { riskLevels: ["low"] })).toBe(false)
+    expect(shouldSubmitResolvedInteraction(resolvedComplete, { riskLevels: ["medium"] }, context)).toBe(false)
+    expect(validateResolvedInteractionPolicy(resolvedComplete, {
+      requireConfirmationForRisk: ["medium"],
+    }, context)).toMatchObject({ ok: false, code: "confirmation_required" })
+    snapshot.actionSpecs["task.complete"].risk = "low"
+    expect(shouldSubmitResolvedInteraction(resolvedComplete, { riskLevels: [] }, context)).toBe(false)
+    expect(shouldSubmitResolvedInteraction(resolvedComplete, { riskLevels: ["low"] }, context)).toBe(true)
+  })
   it("keeps the boolean local execution helper for existing callers", () => {
     expect(
       shouldSubmitResolvedInteraction(resolvedComplete, {

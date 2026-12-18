@@ -164,12 +164,14 @@ function extractDomElement(element: HTMLElement): ExtractedDomNode {
 export function getElementLabel(element: HTMLElement): string | undefined {
   const explicit = element.dataset.mmLabel ?? element.getAttribute("aria-label")
   if (explicit?.trim()) return explicit.trim()
+  // DOM text may contain initial textarea values, select options or a private descendant.
+  if (isSensitiveElement(element)) return undefined
 
   const labelledBy = element.getAttribute("aria-labelledby")
   if (labelledBy) {
     const label = labelledBy
       .split(/\s+/)
-      .map((id) => element.ownerDocument.getElementById(id)?.textContent?.trim())
+      .map((id) => getPublicElementText(element.ownerDocument.getElementById(id)))
       .filter(Boolean)
       .join(" ")
     if (label) return label
@@ -178,10 +180,22 @@ export function getElementLabel(element: HTMLElement): string | undefined {
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const label = findAssociatedLabel(element)
     if (label) return label
-    if (element.placeholder) return element.placeholder
+    return element.placeholder || undefined
   }
 
-  const text = element.textContent?.replace(/\s+/g, " ").trim()
+  return getPublicElementText(element)
+}
+
+/** A wrapping label or a form message must not copy a field's initial value or options. */
+export function getPublicElementText(element: HTMLElement | null | undefined): string | undefined {
+  if (!element || isSensitiveElement(element) || element.matches(privateTextSelector)) return undefined
+  const read = (node: Node): string => {
+    if (node instanceof Element && node.matches(privateTextSelector)) return ""
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? ""
+    return Array.from(node.childNodes, read).join("")
+  }
+  const raw = element.querySelector(privateTextSelector) ? read(element) : element.textContent
+  const text = raw?.replace(/\s+/g, " ").trim()
   return text || undefined
 }
 
@@ -211,6 +225,7 @@ export function getElementState(element: HTMLElement): Record<string, unknown> {
   const state: Record<string, unknown> = {
     enabled: !isDisabled(element),
   }
+  if (isSensitiveElement(element)) return state
 
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     state.hasValue = element.value.length > 0
@@ -218,7 +233,7 @@ export function getElementState(element: HTMLElement): Record<string, unknown> {
     state.inputType = element instanceof HTMLInputElement ? element.type : "textarea"
     state.required = element.required
     state.invalid = !element.validity.valid
-    if (element.dataset.mmExposure === "value" && !isSensitiveElement(element)) {
+    if (element.dataset.mmExposure === "value") {
       state.value = element.value
     }
   }
@@ -524,11 +539,14 @@ export function isDisabled(element: HTMLElement): boolean {
   return element.matches(":disabled") || Boolean(element.closest("[inert], [aria-disabled='true']"))
 }
 
-function isSensitiveElement(element: HTMLElement): boolean {
+const sensitiveSelector = '[data-mm-sensitive], [data-mm-exposure="none"], [data-mm-exposure="hidden"]'
+const privateTextSelector = sensitiveSelector + ', input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])'
+
+export function isSensitiveElement(element: HTMLElement): boolean {
   const autocomplete = element.getAttribute("autocomplete") ?? ""
   const name = `${element.getAttribute("name") ?? ""} ${element.id ?? ""}`
   return Boolean(
-    element.dataset.mmSensitive != null ||
+    element.closest(sensitiveSelector) ||
       element instanceof HTMLInputElement &&
         ["password", "hidden", "file"].includes(element.type) ||
       /one-time-code|current-password|new-password|cc-/i.test(autocomplete) ||
@@ -637,7 +655,7 @@ function findAssociatedLabel(element: HTMLInputElement | HTMLTextAreaElement): s
   // Native associations handle quoted IDs, duplicate IDs and wrapping labels.
   const labels = Array.from(element.labels ?? [])
   const explicit = element.id && labels.find(label => label.htmlFor === element.id)
-  if (explicit && explicit.textContent?.trim()) return explicit.textContent.trim()
+  if (explicit) return getPublicElementText(explicit)
   const wrappingLabel = labels.find(label => label.contains(element))
-  return wrappingLabel?.textContent?.replace(/\s+/g, " ").trim() || undefined
+  return getPublicElementText(wrappingLabel)
 }

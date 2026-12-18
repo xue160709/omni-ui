@@ -124,6 +124,7 @@ import {
 } from "./runtime-snapshot"
 import type {
   ActionRegistration,
+  ConfirmTurnOptions,
   InteractionApi,
   RegisteredGroup,
   RegisteredNode,
@@ -222,10 +223,6 @@ function isStateVersionMutation(mutation: MutationRecord): boolean {
   return mutation.attributeName
     ? stateVersionMutationAttributes.has(mutation.attributeName)
     : false
-}
-
-function isResolverAbortError(error: unknown): boolean {
-  return error instanceof Error && /aborted|superseded/i.test(error.message)
 }
 
 function createRuntimeIntentResolver(
@@ -1025,6 +1022,21 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     [resolverMode, runtimeResolvers]
   )
 
+  const failResolution = React.useCallback((turn: InteractionTurn) => {
+    const current = turnStoreRef.current.get(turn.id)
+    if (!mountedRef.current || !current || current.revision !== turn.revision || isTerminalTurnStatus(current.status)) {
+      return current ?? turn
+    }
+    // Transport exceptions can contain credentials. Keep them out of the turn and the UI.
+    const error = { code: "resolver_failed", message: "解析请求失败，请重试。" }
+    const failed = transitionTurn(current, current.status === "listening"
+      ? { type: "turn.cancelled", status: "cancelled", error }
+      : { type: "resolution.failed", status: "failed", error })
+    publishTurn(failed, { active: false })
+    onTrace?.(completeInteractionTrace(createInteractionTrace(failed), {}))
+    return failed
+  }, [onTrace, publishTurn])
+
   const resolveText = React.useCallback(
     async (text: string): Promise<InteractionResolutionResult> => {
       // 中文：解析总是基于提交瞬间的 snapshot，并记录 lastResolution 方便调试或 UI 展示。
@@ -1080,11 +1092,8 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           snapshot: currentSnapshot,
           signal: resolverHandle.abortController.signal,
         })
-      } catch (error) {
-        if (
-          resolverHandle.abortController.signal.aborted ||
-          isResolverAbortError(error)
-        ) {
+      } catch {
+        if (resolverHandle.abortController.signal.aborted) {
           return {
             snapshot: currentSnapshot,
             resolution: {
@@ -1095,7 +1104,16 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
             },
           }
         }
-        throw error
+        const failed = failResolution(resolvingTurn)
+        const resolution: ResolvedInteraction = {
+          status: "unsupported", utterance: text, confidence: 0, reason: failed.error?.message ?? "解析请求已失效",
+        }
+        if (failed.status === "failed") {
+          lastResolutionRef.current = resolution
+          setLastResolution(resolution)
+          onResolution?.(resolution)
+        }
+        return { snapshot: currentSnapshot, resolution }
       }
       const { turn: bundledTurn, bundle } = bundled
       if (
@@ -1136,6 +1154,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
     },
     [
       canApplyTurnAsyncResult,
+      failResolution,
       onClarification,
       onResolution,
       onTrace,
@@ -1246,14 +1265,11 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
             resolvers: ruleRuntimeResolvers,
             signal: previewHandle.abortController.signal,
           })
-        } catch (error) {
-          if (
-            previewHandle.abortController.signal.aborted ||
-            isResolverAbortError(error)
-          ) {
+        } catch {
+          if (previewHandle.abortController.signal.aborted) {
             return turnStoreRef.current.get(turnId) ?? listeningTurn
           }
-          throw error
+          return failResolution(listeningTurn)
         }
         if (
           !canApplyTurnAsyncResult({
@@ -1296,14 +1312,11 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           snapshot: currentSnapshot,
           signal: resolverHandle.abortController.signal,
         })
-      } catch (error) {
-        if (
-          resolverHandle.abortController.signal.aborted ||
-          isResolverAbortError(error)
-        ) {
+      } catch {
+        if (resolverHandle.abortController.signal.aborted) {
           return turnStoreRef.current.get(turnId) ?? resolvingTurn
         }
-        throw error
+        return failResolution(resolvingTurn)
       }
       const { turn: bundledTurn, bundle } = bundled
 
@@ -1335,6 +1348,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       onTrace,
       applyFeedback,
       canApplyTurnAsyncResult,
+      failResolution,
       publishTurn,
       recordEvent,
       getSnapshot,
@@ -1663,6 +1677,9 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           }
         }
 
+        const capture = options.onConfirmationParams
+        let boundKeys: string[] | undefined
+        const rememberBindings = (keys: string[]) => { boundKeys = keys }
         const action = turnStoreRef.current.get(provenance.turnId)?.decision
           ? { ...resolution.params, type: resolution.actionId }
           : buildActionPayload(currentSnapshot, {
@@ -1671,7 +1688,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
               baseStateVersion: provenance.anchor.stateVersion,
               candidate: resolution,
               utterance: resolution.utterance,
-            })
+            }, capture ? rememberBindings : undefined)
         const target = currentSnapshot.visibleObjects.find((object) => object.id === resolution.targetId)
         const command = buildCommandEnvelope({
           commandId: `command_${++commandCounter.current}`,
@@ -1694,6 +1711,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           const dispatchResult = await dispatchCommand(dispatchSnapshot, command, {
             candidate: resolution,
             utterance: resolution.utterance,
+            onConfirmationParams: capture ? (params) => capture(params, boundKeys ?? []) : undefined,
             getSnapshot,
             conflictLock: conflictLockRef.current,
             operations: operationRef.current,
@@ -2053,24 +2071,19 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       }
       const batchSignals = Array.from(dispatchHandles.values(), handle => handle.abortController.signal)
       const batchSignal = batchSignals.length > 1 ? AbortSignal.any(batchSignals) : batchSignals[0]
-      const dispatchSnapshot = options.forceConfirmation
-        ? commands.reduce(
-            (nextSnapshot, command) =>
-              command.kind === "domain"
-                ? withForcedDomainConfirmation(nextSnapshot, command.actionId)
-                : nextSnapshot,
-            currentSnapshot
-          )
-        : currentSnapshot
-      const batchResult = await dispatchBatchCommands(dispatchSnapshot, batch, {
+      const batchResult = await dispatchBatchCommands(currentSnapshot, batch, {
+        // Batch approval is never implicit. Each grant must bind a single command.
+        policyAdapter: options.forceConfirmation ? () => ({
+          ok: false, code: "confirmation_required", reason: "请单独提交并确认需要授权的操作。",
+        }) : undefined,
         transaction: options.batchTransaction,
         getSnapshot,
         conflictLock: conflictLockRef.current,
         operations: operationRef.current,
         signal: batchSignal,
-        onPhase: (phase) => {
-          if (!batchSignal?.aborted && canApplyBatchDispatch(batch.turnId)) {
-            publishDispatchPhaseTurn(batch.turnId, phase)
+        onCommandPhase: (command, phase) => {
+          if (!batchSignal?.aborted && canApplyBatchDispatch(command.turnId)) {
+            publishDispatchPhaseTurn(command.turnId, phase, command)
           }
         },
         executePrimitive: (primitiveCommand): ActionExecutionResult => {
@@ -2089,19 +2102,16 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
           )
         },
       })
-      const entriesWithReturnedItems =
-        batchResult.status === "rejected" && batchResult.items.length < entries.length
-          ? entries.filter((entry) =>
-              batchResult.items.some((item) => item.commandId === entry.command.commandId)
-            )
-          : entries
+      const byCommand = new Map(batchResult.items.map(item => [item.commandId, item]))
+      const byTurn = new Map<string, DispatchResult[]>()
+      const skipped = batchResult.status === "rejected"
       let appliedSuccessfulResult = false
-      const results = entriesWithReturnedItems.map((entry) => {
+      const results = entries.map((entry) => {
         const dispatchResult =
-          batchResult.items.find((item) => item.commandId === entry.command.commandId) ??
+          byCommand.get(entry.command.commandId) ??
           ({
             ok: false,
-            status: "failed",
+            status: skipped ? "rejected" : "failed",
             commandId: entry.command.commandId,
             turnId: entry.command.turnId,
             targetId: entry.command.targetId,
@@ -2109,14 +2119,18 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
             primitiveAction:
               entry.command.kind === "primitive" ? entry.command.primitiveAction : undefined,
             error: {
-              code: "execution_failed",
-              message: "Batch dispatcher did not return an item result.",
+              code: skipped ? "batch_preflight_rejected" : "execution_failed",
+              message: skipped ? "批量预检未通过，该项没有执行。" : "Batch dispatcher did not return an item result.",
             },
           } satisfies DispatchResult)
         // The ledger still receives factual receipts, but a stopped batch must not flash success
         // or move focus on whichever screen is active when a late callback resolves.
         if (!batchSignal?.aborted && canApplyBatchDispatch(entry.command.turnId)) {
-          publishDispatchResultTurn(entry.command.turnId, dispatchResult, entry.command)
+          const turnId = entry.command.turnId
+          const items = byTurn.get(turnId) ?? []
+          items.push(dispatchResult)
+          byTurn.set(turnId, items)
+          recordDispatchLifecycle(entry.command, dispatchResult)
           if (dispatchResult.ok) {
             appliedSuccessfulResult = true
             applyFeedback(entry.command.targetId, "success")
@@ -2136,6 +2150,26 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         })
       })
 
+      // Keep the shared turn open until each item has recorded its own factual receipt.
+      for (const turnId of dispatchHandles.keys()) {
+        if (!canApplyBatchDispatch(turnId, true)) continue
+        if (batchSignal?.aborted) {
+          const turn = turnStoreRef.current.get(turnId)
+          if (turn) publishTurn(transitionTurn(turn, {
+            type: "turn.cancelled", status: "cancelled",
+          }), { active: false })
+          continue
+        }
+        const items = byTurn.get(turnId)
+        if (!items?.length) continue
+        const failed = items.find(item => !item.ok && item.error?.code !== "batch_preflight_rejected") ??
+          items.find(item => !item.ok)
+        const summary = failed && items.some(item => item.ok)
+          ? { ...failed, status: "failed" as const, error: { code: "batch_partial", message: "部分操作未完成，请查看逐项结果。" } }
+          : failed ?? items.find(item => item.status === "pending" || item.status === "unverified") ??
+            items.find(item => item.status === "committed") ?? items[0]
+        publishDispatchResultTurn(turnId, summary)
+      }
       if (appliedSuccessfulResult) bumpVersion()
 
       return {
@@ -2151,12 +2185,14 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       getSnapshot,
       publishDispatchPhaseTurn,
       publishDispatchResultTurn,
+      publishTurn,
+      recordDispatchLifecycle,
       startTurnDispatch,
     ]
   )
 
   const confirmTurn = React.useCallback(
-    async (turnId: string): Promise<DispatchResult> => {
+    async (turnId: string, options?: ConfirmTurnOptions): Promise<DispatchResult> => {
       const turn = turnStoreRef.current.get(turnId)
       const command = turn?.pendingCommand
 
@@ -2175,7 +2211,10 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       }
 
       const now = Date.now()
-      if (turn.expiresAt !== undefined && (!Number.isFinite(turn.expiresAt) || turn.expiresAt <= now)) {
+      const expiresAt = options?.expiresAt === undefined
+        ? turn.expiresAt
+        : Math.min(options.expiresAt, turn.expiresAt ?? Infinity)
+      if (expiresAt !== undefined && (!Number.isFinite(expiresAt) || expiresAt <= now)) {
         const error = { code: "confirmation_expired", message: "确认已过期，请重新发起操作" }
         publishTurn(transitionTurn(turn, { type: "turn.expired", status: "expired", error }))
         return {
@@ -2187,7 +2226,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
       const confirmation = createConfirmationGrant(command, {
         confirmedBy: "text",
         now,
-        expiresInMs: turn.expiresAt === undefined ? undefined : turn.expiresAt - now,
+        expiresInMs: expiresAt === undefined ? undefined : expiresAt - now,
       })
 
       publishTurn(transitionTurn(turn, { type: "confirmation.granted", status: "ready", confirmation }))
@@ -2200,6 +2239,7 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         : currentSnapshot
       const dispatchResult = await dispatchCommand(confirmedSnapshot, command, {
         confirmation,
+        confirmedParams: options?.confirmedParams,
         getSnapshot,
         conflictLock: conflictLockRef.current,
         operations: operationRef.current,
@@ -2909,7 +2949,7 @@ export type UseInteractionActionsOptions<TAction extends ActionPayload = ActionP
   execute?: ActionExecutor<TAction>
 }
 
-// Functions are intentionally excluded from the registration signature. Read current closures
+// The signature tracks callback presence but ignores identity. Read current closures
 // at invocation so a permission change does not require rebuilding the registry on every render.
 function bindActionCallbacks(spec: DomainActionSpec, current: () => DomainActionSpec | undefined): DomainActionSpec {
   return {
@@ -3106,6 +3146,7 @@ export function useInteractionApi(): InteractionApi {
 
   return React.useMemo(
     () => ({
+      operations: api.operations,
       snapshot,
       lastResolution,
       getSnapshot: api.getSnapshot,

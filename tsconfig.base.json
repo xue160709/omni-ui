@@ -22,6 +22,7 @@
       "@xue160709/omni-ui-core/advanced": ["packages/core/src/advanced.ts"],
       "@xue160709/omni-ui-react": ["packages/react/src/index.ts"],
       "@xue160709/omni-ui-react/advanced": ["packages/react/src/advanced.ts"],
+      "@xue160709/omni-ui-react/ai-bridge": ["packages/react/src/ai-bridge/index.ts"],
       "@xue160709/omni-ui-react/devtools": ["packages/react/src/devtools.tsx"],
       "@xue160709/omni-ui-react/voice-web": ["packages/react/src/voice-web.ts"]
     }

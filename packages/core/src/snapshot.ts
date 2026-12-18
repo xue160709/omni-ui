@@ -208,7 +208,7 @@ export function createLlmSnapshotContext(
     includeRecentEvents: options.includeRecentEvents,
     includePrimitiveActions: options.includePrimitiveActions,
     allowedActionIds: options.allowedActionIds,
-    enforceModelCallable: options.enforceModelCallable ?? false,
+    enforceModelCallable: options.enforceModelCallable ?? true,
   })
   const visibleObjects = projected.visibleObjects.map(summarizeObjectForLlm)
   const pageObject = projected.page

@@ -1688,7 +1688,9 @@ function AssistantConversationHarness() {
 }
 
 function AssistantPromptManifestHarness() {
-  const assistant = useInteractionAssistant()
+  const assistant = useInteractionAssistant({
+    modelActionPolicy: { mode: "allowlist", actionIds: ["navigation.goto"] },
+  })
   const [prompt, setPrompt] = React.useState("")
 
   useInteractionRoutes({
@@ -1871,6 +1873,7 @@ function ModelHypothesesHarness() {
       "task.complete": {
         attachTo: { entityType: "task" },
         executeScope: "object",
+        risk: "low",
         modelCallable: true,
         paramsFrom: ({ target }) => ({ taskId: target.entity?.id }),
       },
@@ -2086,6 +2089,7 @@ function ModelMissingTargetHarness() {
       "task.create": {
         attachTo: { id: "task.composer" },
         executeScope: "page",
+        risk: "low",
         modelCallable: true,
         paramsFrom: ({ candidate }: ActionContext) => ({
           title: String(candidate?.params?.title ?? ""),
@@ -2148,6 +2152,7 @@ function ModelBatchPreflightHarness() {
       "task.complete": {
         attachTo: { entityType: "task" },
         executeScope: "object",
+        risk: "low",
         modelCallable: true,
         paramsFrom: ({ target }) => ({ taskId: target.entity?.id }),
       },
@@ -3143,7 +3148,7 @@ describe("MultimodalProvider", () => {
     execution.resolve({ status: "changed" })
     await waitFor(() => {
       expect(screen.getByTestId("batch-cancel-summary").textContent).toBe(
-        "done:true:executing:none"
+        "done:true:cancelled:none"
       )
     })
   })

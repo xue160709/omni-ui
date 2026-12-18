@@ -9,7 +9,6 @@ import {
   preferRenderedEntities,
   redactText,
   resolveLlmHypothesesAgainstSnapshot,
-  shouldSubmitResolvedInteraction,
   validateResolvedInteractionPolicy,
   type InteractionAssistantPromptOptions,
   type InteractionAssistantReply,
@@ -72,6 +71,21 @@ const defaultModelActionPolicy: ModelActionPolicy = {
   requireConfirmationForRisk: ["medium", "high"],
 }
 
+function modelPolicyFor(options: UseInteractionAssistantOptions): ModelActionPolicy {
+  const policy = options.modelActionPolicy
+  if (!policy) return defaultModelActionPolicy
+  return {
+    ...policy,
+    mode: policy.mode ?? "off",
+    allowPrimitiveActions: false,
+    minConfidence: policy.minConfidence ?? defaultModelActionPolicy.minConfidence,
+    requireConfirmationForRisk: Array.from(new Set([
+      ...(defaultModelActionPolicy.requireConfirmationForRisk ?? []),
+      ...(policy.requireConfirmationForRisk ?? []),
+    ])),
+  }
+}
+
 // 中文：assistant hook 把本地快路径、模型 action 解析和本地执行校验串成一个可复用聊天入口。
 // English: This assistant hook chains local fast-path handling, model action parsing, and local execution validation into one reusable chat entry.
 export function useInteractionAssistant(
@@ -101,7 +115,11 @@ export function useInteractionAssistant(
       const resolved = await interaction.resolveText(text)
       if (!mounted.current) return { handled: false }
 
-      if (!shouldSubmitResolvedInteraction(resolved.resolution, localPolicy)) {
+      const validation = validateResolvedInteractionPolicy(resolved.resolution, localPolicy, {
+        snapshot: resolved.snapshot, source: "local",
+      })
+      const needsConfirmation = !validation.ok && validation.code === "confirmation_required"
+      if (!validation.ok && !needsConfirmation) {
         // 中文：本地解析需要澄清时可以直接生成回复；否则交给外部模型继续处理。
         // English: Local clarification can produce a reply immediately; other misses fall through to an external model.
         if (
@@ -132,10 +150,13 @@ export function useInteractionAssistant(
       }
 
       if (resolved.resolution.provenance?.source.modelGenerated) {
-        return submitModelResolution(resolved.resolution, undefined, submitOptions, optionsRef.current, interaction)
+        return submitModelResolution(resolved.resolution, undefined, {
+          ...submitOptions, forceConfirmation: needsConfirmation || submitOptions.forceConfirmation,
+        }, optionsRef.current, interaction)
       }
       const result = await interaction.dispatchResolution(resolved.resolution, {
         ...submitOptions,
+        forceConfirmation: needsConfirmation || submitOptions.forceConfirmation,
         baseStateVersion: submitOptions.baseStateVersion ?? resolved.snapshot.stateVersion,
       })
       const reply = createLocalInteractionReply(result, currentOptions.localReply)
@@ -202,7 +223,8 @@ export function useInteractionAssistant(
             baseStateVersion: submitOptions.baseStateVersion ?? snapshot.stateVersion,
           })
           const results = batchResult.results
-          const failed = results.find((result) => !result.ok || !result.executed)
+          const failed = results.find(result => !result.ok && result.dispatch?.error?.code !== "batch_preflight_rejected") ??
+            results.find(result => !result.ok || !result.executed)
           if (failed) {
             const reply = createLocalInteractionReply(failed, currentOptions.localReply)
             return {
@@ -246,11 +268,12 @@ export function useInteractionAssistant(
 
   const createSystemPrompt = React.useCallback(() => {
     const currentOptions = optionsRef.current
+    const policy = modelPolicyFor(currentOptions)
     const snapshotContext = createAssistantSnapshotContext(interaction.getSnapshot(), {
       maxObjects: currentOptions.snapshot?.maxObjects,
       includeRecentEvents: currentOptions.snapshot?.includeRecentEvents,
-      allowedActionIds: currentOptions.modelActionPolicy?.allowDomainActions === false
-        ? [] : currentOptions.modelActionPolicy?.actionIds,
+      allowedActionIds: policy.mode === "off" || policy.allowDomainActions === false
+        ? [] : policy.actionIds ?? (policy.mode === "allowlist" ? [] : undefined),
       enforceModelCallable: true,
     })
 
@@ -293,7 +316,7 @@ function prepareModelResolution(
     normalizeModelResolutionTarget(parsedResolution, snapshot),
     snapshot
   )
-  const modelPolicy = currentOptions.modelActionPolicy ?? defaultModelActionPolicy
+  const modelPolicy = modelPolicyFor(currentOptions)
   const policyValidation = validateResolvedInteractionPolicy(resolution, modelPolicy, {
     snapshot,
     source: "model",

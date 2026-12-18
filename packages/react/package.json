@@ -1,6 +1,6 @@
 {
   "name": "@xue160709/omni-ui-react",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "React runtime for OmniUI.",
   "type": "module",
   "license": "MIT",
@@ -23,7 +23,7 @@
     "react-dom": "^18.0.0 || ^19.0.0"
   },
   "dependencies": {
-    "@xue160709/omni-ui-core": "0.1.0"
+    "@xue160709/omni-ui-core": "0.2.1"
   },
   "exports": {
     ".": {
@@ -33,6 +33,10 @@
     "./advanced": {
       "types": "./dist/advanced.d.ts",
       "import": "./dist/advanced.js"
+    },
+    "./ai-bridge": {
+      "types": "./dist/ai-bridge/index.d.ts",
+      "import": "./dist/ai-bridge/index.js"
     },
     "./devtools": {
       "types": "./dist/devtools.d.ts",

@@ -388,6 +388,8 @@ export type InteractionSubmitOptions = {
   batchTransaction?: import("./batch").ActionTransactionAdapter
   /** @internal Used by assistant policy to turn risk confirmation into a frozen pending command. */
   forceConfirmation?: boolean
+  /** @internal Inspect the schema output locally without putting it in traces or receipts. */
+  onConfirmationParams?: (params: Readonly<Record<string, unknown>>, boundKeys: readonly string[]) => void
 }
 
 export type InteractionSubmitResult = InteractionResolutionResult & {

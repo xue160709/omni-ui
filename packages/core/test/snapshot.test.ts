@@ -13,6 +13,7 @@ describe("snapshot context", () => {
       "task.complete": {
         id: "task.complete",
         namespace: "task",
+        modelCallable: true,
         attachTo: { entityType: "task" },
         executeScope: "object",
         paramsFrom: () => ({ taskId: "task_1" }),
@@ -74,6 +75,7 @@ describe("snapshot context", () => {
       actionSpecs: {
         "task.clearCompleted": {
           id: "task.clearCompleted",
+          modelCallable: true,
           executeScope: "page",
           execute: () => undefined,
         },
@@ -93,6 +95,7 @@ describe("snapshot context", () => {
   it("adds manifest routes to the LLM context without requiring page render", () => {
     const snapshot = createInteractionSnapshot({
       stateVersion: 1,
+      actionSpecs: { "navigation.goto": { id: "navigation.goto", modelCallable: true, executeScope: "page" } },
       manifest: {
         routes: [
           {

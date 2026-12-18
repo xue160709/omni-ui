@@ -28,11 +28,18 @@ type Attempt = { plan: TaskPlan; prompt?: string; running?: boolean; expiresAt?:
 export function useContinuousInteraction(options: ContinuousOptions) {
   const api = useInteractionApi()
   const ledger = options.operations ?? api.operations
-  const latest = React.useRef(options)
-  latest.current = options
+  // In-flight callbacks may outlive the page. Never read an unrelated account's state.
+  const latest = React.useMemo(() => ({ current: options }), [options.scope, options.storage])
+  React.useLayoutEffect(() => { latest.current = options }, [latest, options])
   const session = React.useMemo(() => new TaskSession({
-    ...options, read: field => latest.current.read(field),
-  }), [options.scope, options.storage])
+    scope: options.scope, storage: options.storage,
+    read: field => latest.current.read(field),
+    now: () => latest.current.now?.() ?? Date.now(),
+    get contextMs() { return latest.current.contextMs },
+    get validate() { return latest.current.validate },
+    get rebaseEffect() { return latest.current.rebaseEffect },
+    get onStorageError() { return latest.current.onStorageError },
+  }), [latest])
   const attempt = React.useRef<Attempt | undefined>(undefined)
   const [revision, refresh] = React.useReducer((n: number) => n + 1, 0)
   const seen = React.useRef(new Set<string>())
@@ -72,10 +79,10 @@ export function useContinuousInteraction(options: ContinuousOptions) {
     const current = attempt.current === item
     if (current) attempt.current = undefined
     if (result?.status === "committed") {
-      const actual = options.receipt?.(plan, result.execution) ?? options.read(plan.change)
+      const actual = latest.current.receipt?.(plan, result.execution) ?? latest.current.read(plan.change)
       if (actual && session.commit(plan, actual, result.execution?.status === "changed" ? result.execution.effectId : undefined)) {
-        if (current) refresh()
-        return (plan.relation === "undo" ? "已撤销，" : plan.relation === "redo" ? "已重做，" : "已") + options.describe(plan) + "。"
+        refresh()
+        return (plan.relation === "undo" ? "已撤销，" : plan.relation === "redo" ? "已重做，" : "已") + latest.current.describe(plan) + "。"
       }
       return "操作已提交，结果尚未核实。"
     }
@@ -98,7 +105,7 @@ export function useContinuousInteraction(options: ContinuousOptions) {
     retire()
     session.dismiss()
     refresh()
-  }, [session, retire])
+  }, [latest, session, retire])
 
   const submit = async (input: string | VoiceInput): Promise<string | undefined> => {
     const text = (typeof input === "string" ? input : input.text).trim()
@@ -212,7 +219,7 @@ export function useContinuousInteraction(options: ContinuousOptions) {
         forceConfirmation: step.confirm || spec.risk === "medium" || spec.risk === "high",
       })
       if (result.pendingCommand && attempt.current === item) {
-        item.prompt = "请确认是否" + options.describe(plan) + "？"
+        item.prompt = "请确认是否" + latest.current.describe(plan) + "？"
         item.expiresAt = api.getTurn(plan.turnId)?.expiresAt
         refresh()
         return item.prompt

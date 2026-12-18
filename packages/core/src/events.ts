@@ -1,4 +1,5 @@
 import type { InteractionEvent } from "./types"
+import { redactJsonValue, redactText } from "./redaction"
 
 export type InteractionEventType =
   | "gui.pointer.activated"
@@ -89,7 +90,16 @@ export function sanitizeEventValue(value: unknown): unknown {
     }
   }
 
-  return value
+  // Custom adapters can attach nested metadata too. Do not retain a caller-owned
+  // object or allow a nested input payload to bypass the same text minimization.
+  return sanitizeNestedEventMetadata(redactJsonValue(value, "$"))
+}
+
+function sanitizeNestedEventMetadata(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sanitizeNestedEventMetadata)
+  if (!value || typeof value !== "object") return value
+  if ("text" in value || "value" in value) return sanitizeEventValue(value)
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitizeNestedEventMetadata(item)]))
 }
 
 class RingInteractionEventBuffer implements InteractionEventBuffer {
@@ -121,9 +131,9 @@ class RingInteractionEventBuffer implements InteractionEventBuffer {
       turnId: event.turnId,
       commandId: event.commandId,
       contextEpoch: event.contextEpoch,
-      text: event.text,
+      text: redactText(event.text),
       target: event.target,
-      targetHint: event.targetHint,
+      targetHint: redactText(event.targetHint),
       action: event.action,
       modelGenerated: event.modelGenerated,
       resolverIds: event.resolverIds,

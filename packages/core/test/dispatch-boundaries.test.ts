@@ -26,6 +26,74 @@ function prepare(overrides: Partial<RegisteredActionSpec> = {}, params = {}) {
 }
 
 describe("execution boundaries", () => {
+  it("delivers the same serialized schema output with and without an approval", async () => {
+    const date = new Date("2026-01-02T00:00:00Z")
+    const { snapshot, command, execute } = prepare({
+      paramsSchema: { safeParse: () => ({ success: true, data: { when: date } }) },
+    })
+    const params = { when: date.toISOString() }
+    expect((await dispatchCommand(snapshot, command)).status).toBe("committed")
+    expect((await dispatchCommand(snapshot, command, { confirmedParams: params })).status).toBe("committed")
+    expect(execute).toHaveBeenCalledTimes(2)
+    for (const nth of [1, 2]) expect(execute).toHaveBeenNthCalledWith(nth, { ...params, type: "update" }, expect.anything())
+  })
+  it("rechecks live availability after authorization even when the registered callback is stable", async () => {
+    let editable = true
+    const { snapshot, command, execute } = prepare({
+      availableWhen: () => editable,
+      authorize: async () => {
+        editable = false
+        return true
+      },
+    })
+    const result = await dispatchCommand(snapshot, command, { getSnapshot: () => snapshot })
+    expect(result.validation).toMatchObject({ ok: false, code: "unavailable" })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { modelCallable: false },
+    { voiceCallable: false },
+    { confirmation: { required: true } },
+  ])("rejects a permission change before execution: %j", async change => {
+    const { snapshot, command, execute } = prepare({ modelCallable: true, voiceCallable: true })
+    const modelCommand = buildCommandEnvelope({
+      ...command,
+      source: { ...command.source, modelGenerated: true },
+    })
+    const result = await dispatchCommand(snapshot, modelCommand, {
+      getSnapshot: () => ({
+        ...snapshot,
+        actionSpecs: { update: { ...snapshot.actionSpecs.update, ...change } },
+      }),
+    })
+    expect(result.status).toBe("rejected")
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it("honors cancellation from a primitive execution phase observer", async () => {
+    const controller = new AbortController()
+    const executePrimitive = vi.fn(() => ({ status: "changed" as const }))
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      visibleObjects: [{ id: "button", type: "raw", role: "button", primitiveActions: ["press"] }],
+    })
+    const command = buildCommandEnvelope({
+      kind: "primitive", primitiveAction: "press", targetId: "button", commandId: "c", turnId: "t",
+      source: { modality: "text", modelGenerated: false, resolverIds: ["rule"] },
+      anchor: createSnapshotAnchor(snapshot),
+    })
+    const result = await dispatchCommand(snapshot, command, {
+      signal: controller.signal,
+      onPhase(event) {
+        if (event.phase === "execution" && event.state === "started") controller.abort()
+      },
+      executePrimitive,
+    })
+    expect(result.status).toBe("cancelled")
+    expect(executePrimitive).not.toHaveBeenCalled()
+  })
+
   it("cannot substitute a different action type through slots or payload mapping", async () => {
     const { snapshot, command, execute } = prepare({ paramsFrom: { type: "target.id" } }, { type: "delete" })
     expect(buildActionPayload(snapshot, {

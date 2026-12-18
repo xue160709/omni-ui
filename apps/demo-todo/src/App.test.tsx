@@ -458,14 +458,13 @@ describe("mobile todo app", () => {
           choices: [
             {
               message: {
-                content: [
-                  "<minimax:tool_call>",
-                  '<invoke name="todo.update">',
-                  '<parameter name="targetId">todo_1</parameter>',
-                  '<parameter name="description">看《铁达尼号》</parameter>',
-                  "</invoke>",
-                  "</minimax:tool_call>",
-                ].join("\n"),
+                content: JSON.stringify({
+                  type: "interaction_action",
+                  resolution: {
+                    status: "resolved", actionId: "todo.update", targetId: "todo_1",
+                    params: { description: "看《铁达尼号》" }, confidence: 0.92,
+                  },
+                }),
               },
             },
           ],
@@ -508,14 +507,13 @@ describe("mobile todo app", () => {
           choices: [
             {
               message: {
-                content: [
-                  "<minimax:tool_call>",
-                  '<invoke name="todo.update">',
-                  '<parameter name="targetId">todo_1</parameter>',
-                  '<parameter name="priority">high</parameter>',
-                  "</invoke>",
-                  "</minimax:tool_call>",
-                ].join("\n"),
+                content: JSON.stringify({
+                  type: "interaction_action",
+                  resolution: {
+                    status: "resolved", actionId: "todo.update", targetId: "todo_1",
+                    params: { priority: "high" }, confidence: 0.92,
+                  },
+                }),
               },
             },
           ],
@@ -609,6 +607,7 @@ describe("mobile todo app", () => {
                   "{",
                   '  "intent": "标记为已完成",',
                   '  "action": "todo.complete",',
+                  '  "confidence": 0.93,',
                   '  "targetId": "todo_1"',
                   "}",
                   "```",
@@ -641,7 +640,7 @@ describe("mobile todo app", () => {
     expect((screen.getByLabelText("取消完成 买牛奶") as HTMLInputElement).checked).toBe(true)
   })
 
-  it("executes MiniMax tool-call XML with entity ids", async () => {
+  it("blocks an unscored tool call even when the target exists", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
         JSON.stringify({
@@ -677,10 +676,8 @@ describe("mobile todo app", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "发送" }))
 
-    await waitFor(() => {
-      expect(screen.getByText("已将「买牛奶」标记为完成。")).not.toBeNull()
-    })
-    expect((screen.getByLabelText("取消完成 买牛奶") as HTMLInputElement).checked).toBe(true)
+    expect(await screen.findByText(/候选意图置信度不足/)).not.toBeNull()
+    expect((screen.getByLabelText("完成 买牛奶") as HTMLInputElement).checked).toBe(false)
   })
 
   it("executes batched LLM actions for all incomplete todos", async () => {
@@ -742,7 +739,7 @@ describe("mobile todo app", () => {
     })
   })
 
-  it("infers completion when MiniMax returns empty todo.update tool calls", async () => {
+  it("does not infer completion from unscored empty updates", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
         JSON.stringify({
@@ -777,26 +774,25 @@ describe("mobile todo app", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "发送" }))
 
-    await waitFor(() => {
-      expect(screen.getByText("已执行 2 个操作。")).not.toBeNull()
-      expect((screen.getByLabelText("取消完成 买牛奶") as HTMLInputElement).checked).toBe(true)
-      expect((screen.getByLabelText("取消完成 写周报") as HTMLInputElement).checked).toBe(true)
-    })
+    expect(await screen.findByText(/候选意图置信度不足/)).not.toBeNull()
+    expect((screen.getByLabelText("完成 买牛奶") as HTMLInputElement).checked).toBe(false)
+    expect((screen.getByLabelText("完成 写周报") as HTMLInputElement).checked).toBe(false)
   })
 
-  it("executes MiniMax add tool-call XML without targetId", async () => {
+  it("adds a todo from an explicitly scored model proposal", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
         JSON.stringify({
           choices: [
             {
               message: {
-                content: [
-                  "<minimax:tool_call>",
-                  'invoke name="todo.add"><parameter name="targetId">todo.composer</parameter><parameter name="title">写作业</parameter>',
-                  "</invoke>",
-                  "</minimax:tool_call>",
-                ].join("\n"),
+                content: JSON.stringify({
+                  type: "interaction_action",
+                  resolution: {
+                    status: "resolved", actionId: "todo.add", targetId: "todo.composer",
+                    params: { title: "写作业" }, confidence: 0.92,
+                  },
+                }),
               },
             },
           ],
