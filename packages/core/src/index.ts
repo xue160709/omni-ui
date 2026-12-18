@@ -1,3 +1,5 @@
+export * from "./task"
+export * from "./operations"
 export {
   createAssistantSnapshotContext,
   createInteractionAssistantSystemPrompt,

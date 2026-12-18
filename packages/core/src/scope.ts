@@ -38,7 +38,9 @@ export function isObjectInContext(
   const byId = new Map(snapshot.visibleObjects.map((object) => [object.id, object]))
   let current = byId.get(objectId)
 
-  while (current) {
+  const ancestors = new Set<string>()
+  while (current && !ancestors.has(current.id)) {
+    ancestors.add(current.id)
     if (current.id === contextId || current.parent === contextId) return true
     current = current.parent ? byId.get(current.parent) : undefined
   }
@@ -47,9 +49,11 @@ export function isObjectInContext(
   if (!root?.children?.length) return false
 
   const queue = [...root.children]
-  while (queue.length) {
-    const nextId = queue.shift()
-    if (!nextId) continue
+  const visited = new Set<string>()
+  for (let i = 0; i < queue.length; i++) {
+    const nextId = queue[i]
+    if (!nextId || visited.has(nextId)) continue
+    visited.add(nextId)
     if (nextId === objectId) return true
     const nextObject = byId.get(nextId)
     if (nextObject?.children?.length) queue.push(...nextObject.children)

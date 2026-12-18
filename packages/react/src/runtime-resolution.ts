@@ -14,15 +14,19 @@ export function resolveClarificationAnswer(
   answer: string,
   activeTurn: InteractionTurn | undefined,
   snapshot: InteractionSnapshot
-): ResolvedInteraction | undefined {
+): RankedInteractionCandidate | undefined {
   if (activeTurn?.status !== "needs_clarification") return undefined
+  const request = activeTurn.clarification
+  if (!request || request.missingSlots?.length || request.resolutionRevision !== activeTurn.resolutionRevision ||
+      request.contextEpoch !== snapshot.contextEpoch || activeTurn.anchor.contextHash !== snapshot.contextHash ||
+      (request.expiresAt !== undefined && request.expiresAt <= Date.now())) return undefined
   const candidates = clarificationCandidatesFromTurn(activeTurn)
   if (!candidates.length) return undefined
 
   const selected =
     candidates[parseClarificationOrdinal(answer) - 1] ??
     findClarificationCandidateByLabel(answer, candidates, snapshot)
-  if (!selected) return undefined
+  if (!selected || selected.rejected) return undefined
 
   const target = snapshot.visibleObjects.find((object) => object.id === selected.targetId)
   if (!target) return undefined
@@ -31,18 +35,37 @@ export function resolveClarificationAnswer(
     (item) => item.id === selected.hypothesisId
   )
 
-  return {
-    status: "resolved",
-    utterance: activeTurn.input.text,
-    intent: hypothesis?.intent,
+  if (!hypothesis || hypothesis.missingSlots?.length) return undefined
+  return selected
+}
+
+export function turnFromClarification(
+  turn: InteractionTurn,
+  selected: RankedInteractionCandidate,
+  snapshot: InteractionSnapshot,
+  clarifiedBy: "text" | "voice"
+): InteractionTurn {
+  const decision = freezeDecisionParams(turn, {
+    candidateId: selected.id,
+    hypothesisId: selected.hypothesisId,
     targetId: selected.targetId,
     actionId: selected.actionId,
     primitiveAction: selected.primitiveAction,
     params: selected.params,
-    confidence: Math.max(hypothesis?.confidence ?? 0, selected.score),
-    reason: `clarification:${answer.trim()}`,
-    resolverId: hypothesis?.resolverId ?? "clarification",
-  }
+    score: selected.score,
+    confidenceMargin: selected.score,
+    evidence: selected.evidence,
+    contextEpoch: turn.contextEpoch,
+    decidedAt: Date.now(),
+    clarifiedBy,
+  }, snapshot)
+  return transitionTurn(turn, {
+    type: "clarification.answered",
+    status: "ready",
+    resolutionRevision: turn.resolutionRevision + 1,
+    candidates: [selected],
+    decision,
+  })
 }
 
 function clarificationCandidatesFromTurn(
@@ -69,7 +92,9 @@ export function turnFromResolutionBundle(
   const resolutionRevision = resolvingTurn.resolutionRevision + 1
 
   if (bundle.fusion.status === "ready") {
-    const decision = freezeDecisionParams(resolvingTurn, bundle.fusion.decision, snapshot)
+    const decision = freezeDecisionParams(
+      { ...resolvingTurn, hypotheses: bundle.hypotheses }, bundle.fusion.decision, snapshot
+    )
     return transitionTurn(resolvingTurn, {
       type: "resolution.completed",
       status: "ready",
@@ -93,7 +118,7 @@ export function turnFromResolutionBundle(
         resolutionRevision,
         contextEpoch: resolvingTurn.contextEpoch,
         prompt: bundle.fusion.reason ?? "需要进一步澄清",
-        candidateIds: bundle.fusion.candidates.map((candidate) => candidate.id),
+        candidateIds: bundle.fusion.candidates.slice(0, 5).map((candidate) => candidate.id),
         candidates: bundle.fusion.candidates.slice(0, 5),
         missingSlots: bundle.fusion.missingSlots,
         createdAt: bundle.completedAt,
@@ -121,8 +146,11 @@ export function freezeDecisionParams(
 ): InteractionDecision {
   if (!decision.actionId) return decision
 
+  const winner = turn.hypotheses.find(item => item.id === decision.hypothesisId)
   const candidate: ResolvedInteraction = {
     status: "resolved",
+    resolverId: winner?.resolverId,
+    intent: winner?.intent,
     utterance: turn.input.text,
     targetId: decision.targetId,
     actionId: decision.actionId,
@@ -134,9 +162,9 @@ export function freezeDecisionParams(
       turnId: turn.id,
       anchor: turn.anchor,
       source: {
-        modality: turn.source,
-        resolverIds: [],
-        modelGenerated: false,
+        modality: decision.clarifiedBy === "voice" ? "voice" : turn.source,
+        resolverIds: turn.hypotheses.map(item => item.resolverId),
+        modelGenerated: winner?.source === "llm",
       },
       resolvedAt: decision.decidedAt,
     },
@@ -205,8 +233,8 @@ export function legacyResolutionFromTurnBundle(
 }
 
 function parseClarificationOrdinal(answer: string): number {
-  const text = answer.trim()
-  const digit = text.match(/第?\s*(\d+)\s*(个|项|条|行)?/)
+  const text = answer.trim().replace(/[。！!，,]+$/, "")
+  const digit = text.match(/^(?:选(?:择)?|是|就选)?\s*第?\s*(\d+)\s*(?:个|项|条|行)?$/)
   if (digit) return Number(digit[1])
   const words: Record<string, number> = {
     一: 1,
@@ -216,7 +244,7 @@ function parseClarificationOrdinal(answer: string): number {
     四: 4,
     五: 5,
   }
-  const word = text.match(/第?\s*([一二两三四五])\s*(个|项|条|行)?/)
+  const word = text.match(/^(?:选(?:择)?|是|就选)?\s*第?\s*([一二两三四五])\s*(?:个|项|条|行)?$/)
   return word ? words[word[1]] ?? 0 : 0
 }
 
@@ -227,16 +255,17 @@ function findClarificationCandidateByLabel(
 ): RankedInteractionCandidate | undefined {
   const query = normalizeClarificationText(answer)
   if (!query) return undefined
-  return candidates.find((candidate) => {
+  const matches = candidates.filter((candidate) => {
     const object = snapshot.visibleObjects.find((item) => item.id === candidate.targetId)
     if (!object) return false
     return [object.label, ...(object.aliases ?? [])]
       .filter((value): value is string => typeof value === "string")
       .some((value) => {
         const label = normalizeClarificationText(value)
-        return label === query || label.includes(query) || query.includes(label)
+        return label === query
       })
   })
+  return matches.length === 1 ? matches[0] : undefined
 }
 
 function normalizeClarificationText(value: string): string {

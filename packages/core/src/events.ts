@@ -49,7 +49,7 @@ export type InteractionEventInput = Omit<
   Partial<Pick<InteractionEvent, "id" | "timestamp" | "snapshotId" | "baseStateVersion">>
 
 export interface InteractionEventBuffer {
-  append(event: InteractionEventInput | InteractionEvent): void
+  append(event: InteractionEventInput | InteractionEvent): InteractionEvent
   list(now?: number): InteractionEvent[]
   recent(limit?: number, now?: number): InteractionEvent[]
   clear(): void
@@ -107,12 +107,11 @@ class RingInteractionEventBuffer implements InteractionEventBuffer {
     return this.nextSequence
   }
 
-  append(event: InteractionEventInput | InteractionEvent): void {
+  append(event: InteractionEventInput | InteractionEvent): InteractionEvent {
     const timestamp = event.timestamp ?? Date.now()
-    const sequence =
-      typeof (event as InteractionEvent).sequence === "number"
-        ? (event as InteractionEvent).sequence
-        : ++this.nextSequence
+    const supplied = (event as InteractionEvent).sequence
+    const sequence = typeof supplied === "number" && Number.isSafeInteger(supplied)
+      ? supplied : this.nextSequence + 1
 
     const normalized: InteractionEvent = {
       id: event.id ?? `event_${sequence}`,
@@ -135,12 +134,14 @@ class RingInteractionEventBuffer implements InteractionEventBuffer {
       value: sanitizeEventValue(event.value),
     }
 
+    this.nextSequence = Math.max(this.nextSequence, sequence)
     this.events.push(normalized)
     this.prune(timestamp)
 
     if (this.events.length > this.capacity) {
       this.events = this.events.slice(this.events.length - this.capacity)
     }
+    return normalized
   }
 
   list(now = Date.now()): InteractionEvent[] {
@@ -149,7 +150,7 @@ class RingInteractionEventBuffer implements InteractionEventBuffer {
   }
 
   recent(limit = this.capacity, now = Date.now()): InteractionEvent[] {
-    return this.list(now).slice(-Math.max(0, limit)).reverse()
+    return limit > 0 ? this.list(now).slice(-limit).reverse() : []
   }
 
   clear(): void {

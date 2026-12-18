@@ -1,12 +1,11 @@
 import {
-  createConfirmationGrant,
   createOmniError,
   createSnapshotAnchor,
   omniErrorCodes,
+  stableStringify,
   type ActionPayload,
   type CommandEnvelope,
   type CommandSource,
-  type ConfirmationGrant,
   type DispatchPhaseEvent,
   type DispatchResult,
   type InteractionEventType,
@@ -17,10 +16,36 @@ import {
   type InteractionTurn,
   type OmniError,
   type ResolvedInteraction,
-  type UnifiedFocus,
+  type ValidationResult,
 } from "@xue160709/omni-ui-core/advanced"
 
 export type ResolutionProvenance = NonNullable<ResolvedInteraction["provenance"]>
+
+/** Legacy dispatch must preserve the decision of a turn already owned by the runtime. */
+export function validateStoredResolution(
+  turn: InteractionTurn | undefined,
+  resolution: ResolvedInteraction
+): ValidationResult {
+  if (resolution.actionId && resolution.primitiveAction) {
+    return { ok: false, code: "ambiguous", reason: "不能同时提交业务动作和控件动作" }
+  }
+  if (!turn) return { ok: true }
+  const original = resolutionFromTurnDecision(turn)
+  if (!original || turn.input.kind === "partial") {
+    return { ok: false, code: "turn_inactive", reason: "该轮交互当前不可提交" }
+  }
+  const bound = (item: ResolvedInteraction) => stableStringify({
+    actionId: item.actionId, primitiveAction: item.primitiveAction, targetId: item.targetId,
+    params: item.params ?? {}, utterance: item.utterance, intent: item.intent, confidence: item.confidence,
+    source: item.provenance?.source, anchor: item.provenance?.anchor,
+  })
+  try {
+    if (bound(original) === bound(resolution)) return { ok: true }
+  } catch {
+    // An unserializable proposal cannot match a stored decision.
+  }
+  return { ok: false, code: "invalid_binding", reason: "提交内容与本轮已解析的决定不一致" }
+}
 
 export function stampResolutionProvenance(
   resolution: ResolvedInteraction,
@@ -70,9 +95,9 @@ export function resolutionFromTurnDecision(
       turnId: turn.id,
       anchor: turn.anchor,
       source: {
-        modality: turn.source,
+        modality: turn.decision.clarifiedBy === "voice" ? "voice" : turn.source,
         resolverIds,
-        modelGenerated: turn.hypotheses.some((hypothesis) => hypothesis.source === "llm"),
+        modelGenerated: decisionHypothesis?.source === "llm",
       },
       resolvedAt: turn.decision.decidedAt,
     },
@@ -114,27 +139,9 @@ export function createMissingProvenanceValidation() {
   }
 }
 
-export function createLegacyConfirmationGrant(
-  command: CommandEnvelope,
-  confirmedActionId: string | undefined
-): ConfirmationGrant | undefined {
-  if (command.kind !== "domain" || confirmedActionId !== command.actionId) return undefined
-
-  return createConfirmationGrant(command, {
-    confirmedBy: "text",
-  })
-}
-
 export function stripActionType(action: ActionPayload): Record<string, unknown> {
   const { type: _type, ...params } = action
   return params
-}
-
-export function focusSourceFromCommandSource(
-  modality: CommandSource["modality"]
-): NonNullable<UnifiedFocus["semanticFocus"]>["source"] {
-  if (modality === "text") return "keyboard"
-  return modality
 }
 
 export function toInteractionSubmitResult(input: {

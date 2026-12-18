@@ -7,21 +7,18 @@ import type {
   ResolvedInteraction,
 } from "./types"
 
-// 中文：内置规则解析器先支持常见中文序数，用于“第一个/第二项”这类低延迟命令。
-// English: The built-in rule resolver understands common Chinese ordinals for low-latency commands such as "the first item".
-const ordinalWords: Record<string, number> = {
-  一: 1,
-  二: 2,
-  两: 2,
-  三: 3,
-  四: 4,
-  五: 5,
-  六: 6,
-  七: 7,
-  八: 8,
-  九: 9,
-  十: 10,
-}
+import { validConfidence } from "./confidence"
+import { latestPointerActivation } from "./fusion-context"
+import {
+  extractOrdinal,
+  hasUnsupportedOrdinal,
+  isNegativeOrQuestion,
+  matchesDeicticExpression,
+  matchingDomainActions,
+  ordinalMatches,
+  preferRenderedEntities,
+} from "./references"
+export { extractOrdinal } from "./references"
 
 export type ObjectMatch = {
   object: InteractionObject
@@ -50,6 +47,9 @@ export async function resolveWithResolvers(
   resolvers: IntentResolver[],
   minimumConfidence = 0.8
 ): Promise<ResolvedInteraction> {
+  if (isNegativeOrQuestion(context.utterance)) {
+    return { status: "unsupported", utterance: context.utterance, confidence: 0, reason: "未收到明确的执行指令" }
+  }
   let bestClarification: ResolvedInteraction | undefined
 
   for (const resolver of resolvers) {
@@ -76,12 +76,13 @@ export async function resolveWithResolvers(
 
     const candidates = Array.isArray(rawResult) ? rawResult : [rawResult]
     const resolved = candidates
-      .filter((candidate) => candidate.status === "resolved")
+      .filter(candidate => candidate.status === "resolved" && validConfidence(candidate.confidence) > 0)
       .sort((a, b) => b.confidence - a.confidence)[0]
 
     if (resolved && resolved.confidence >= minimumConfidence) {
       return {
         ...resolved,
+        utterance: context.utterance,
         resolverId: resolved.resolverId ?? resolver.id,
       }
     }
@@ -90,6 +91,7 @@ export async function resolveWithResolvers(
     if (clarification) {
       bestClarification = {
         ...clarification,
+        utterance: context.utterance,
         resolverId: clarification.resolverId ?? resolver.id,
       }
     }
@@ -110,37 +112,37 @@ export async function resolveWithResolvers(
 function resolveWithRules({
   utterance,
   snapshot,
+  recentEvents,
 }: IntentResolverContext): ResolvedInteraction {
   const text = utterance.trim()
+  if (isNegativeOrQuestion(text) || hasUnsupportedOrdinal(text) ||
+      /(?:然后|接着|并且|并|再)(?:删除|移除|清空|取消完成|完成|提交|打开|关闭)/.test(text)) {
+    return { status: "unsupported", utterance, confidence: 0, reason: "未收到明确的执行指令" }
+  }
   const intent = inferIntent(text)
   const dialog = resolveDialogIntent(text, intent, snapshot)
   if (dialog) return dialog
 
   const ordinal = extractOrdinal(text)
-  const targetByOrdinal = ordinal ? findObjectByOrdinal(snapshot, ordinal) : undefined
+  const targetsByOrdinal = ordinal ? findObjectsByOrdinal(snapshot, ordinal) : []
   const targetText = ordinal ? "" : extractTargetText(text, intent)
   const deictic = isDeicticReference(text, targetText)
 
-  const selectTarget =
-    intent === "select"
-      ? ordinal
-        ? findSelectableControl(snapshot)
-        : findSelectableControlByOption(snapshot, targetText)
-      : undefined
+  const selectTargets = intent !== "select" ? [] : ordinal
+    ? snapshot.visibleObjects.filter(object => object.primitiveActions?.includes("selectByIndex"))
+    : findSelectableControlsByOption(snapshot, targetText)
 
-  const targetMatches = targetByOrdinal
-    ? [createObjectMatch(targetByOrdinal, 0.88, "ordinal")]
-    : selectTarget
-      ? [createObjectMatch(selectTarget, 0.84, "select_option")]
+  const targetMatches = targetsByOrdinal.length
+    ? targetsByOrdinal.map(object => createObjectMatch(object, 0.88, "ordinal"))
+    : selectTargets.length
+      ? selectTargets.map(object => createObjectMatch(object, 0.84, "select_option"))
       : deictic
-        ? findDeicticObject(snapshot, intent).map((object) => createObjectMatch(object, 0.86, "deictic"))
+        ? findDeicticMatches(snapshot, intent, text, recentEvents)
         : findObjectsBySpokenText(snapshot, targetText)
 
-  const matches = targetMatches.length
+  const matches = targetMatches.length || deictic || ordinal
     ? targetMatches
-    : deictic
-      ? []
-      : findObjectsBySpokenText(snapshot, text)
+    : findObjectsBySpokenText(snapshot, text)
 
   if (!matches.length) {
     return {
@@ -150,6 +152,10 @@ function resolveWithRules({
       confidence: 0,
       reason: "没有找到可见对象",
     }
+  }
+
+  if (matches.some(({ object }) => matchingDomainActions(object, intent).length > 1)) {
+    return { status: "needs_clarification", utterance, intent, confidence: 0, reason: "多个业务操作匹配同一指令，请明确操作" }
   }
 
   const actionableMatches = matches
@@ -173,8 +179,13 @@ function resolveWithRules({
     }
   }
 
-  if (!ordinal && !deictic && actionableMatches.length > 1) {
+  if (actionableMatches.length > 1) {
+    const firstAction = actionableMatches[0].action
+    const sharedAction = actionableMatches.every(({ action }) =>
+      action.actionId === firstAction.actionId && action.primitiveAction === firstAction.primitiveAction
+    )
     return {
+      ...(sharedAction ? firstAction : {}),
       status: "needs_clarification",
       utterance,
       intent,
@@ -206,54 +217,44 @@ function resolveWithRules({
 // 中文：通过中文动词快速推断用户意图，作为无配置规则时的本地兜底。
 // English: Infers intent from Chinese verbs as a local fallback when no configured rules match.
 export function inferIntent(text: string): string {
-  if (/确认|确定|好的|好/.test(text)) return "confirm"
-  if (/^(点击|点一下|点|按一下|按)/.test(text)) return "click"
-  if (/取消完成|取消勾选/.test(text)) return "uncomplete"
-  if (/取消|算了|关闭弹窗/.test(text)) return "cancel"
+  if (/^(?:请|帮我)?(?:确认(?:执行|操作|删除|提交)?|确定|好的|好)[。！!，,\s]*$/.test(text)) return "confirm"
+  // An initial command verb takes precedence over words embedded in the target's name.
+  const command = text.trim().replace(/^(?:请|麻烦|帮我|给我|你|我想)+/, "")
+  if (/^(点击|点一下|点|按一下|按)/.test(command)) return "click"
+  if (/^(打开|开启)/.test(command)) return "open"
+  if (/^(关闭|关掉)/.test(command) && command !== "关闭弹窗") return "close"
+  if (/^(添加|新增|创建)/.test(command)) return "add"
+  if (/^(删除|移除|删掉)/.test(command)) return "delete"
+  if (/^(完成|勾选)/.test(command)) return "complete"
+  if (/取消完成|取消勾选|(?:标记为?|标成|改成|改为|设置[成为]|设为|置为|恢复为?)未完成/.test(text)) return "uncomplete"
+  if (/^(?:选择|切到|切换|只看|显示)/.test(text)) return "select"
+  if (/^(?:请|帮我)?(?:取消(?:操作)?|算了|关闭弹窗)[。！!，,\s]*$/.test(text)) return "cancel"
   if (/删除|移除|删掉/.test(text)) return "delete"
   if (/完成|勾选|标记完成/.test(text)) return "complete"
   if (/关闭|关掉/.test(text)) return "close"
   if (/打开|开启|开/.test(text)) return "open"
-  if (/选择|切到|切换|只看|显示/.test(text)) return "select"
   if (/^(回到|返回|去|进入|前往|跳转|导航到)/.test(text)) return "navigate"
+  if (/添加|新增|创建/.test(text)) return "add"
   if (/调高|增大|加/.test(text)) return "increase"
   if (/调低|减小|降低/.test(text)) return "decrease"
-  if (/添加|新增|创建/.test(text)) return "add"
   return "click"
-}
-
-// 中文：解析“第 2 个”和“第二项”两种序号表达，序号从 1 开始。
-// English: Parses both digit and Chinese-word ordinals; the returned index is one-based.
-export function extractOrdinal(text: string): number | undefined {
-  const digitMatch = text.match(/第\s*(\d+)\s*(个|项|条|行)?/)
-  if (digitMatch) return Number(digitMatch[1])
-
-  const wordMatch = text.match(/第\s*([一二两三四五六七八九十])\s*(个|项|条|行)?/)
-  if (wordMatch) return ordinalWords[wordMatch[1]]
-
-  return undefined
 }
 
 export function findObjectByOrdinal(
   snapshot: InteractionSnapshot,
   ordinal: number
 ): InteractionObject | undefined {
-  // 中文：业务列表项优先按 state.index 排序，避免 DOM 顺序变化影响“第几个”的语义。
-  // English: Business list items are sorted by state.index so "nth item" is stable even if DOM order shifts.
-  const listItems = snapshot.visibleObjects
-    .filter((object) => object.role === "list_item" || object.type === "composite")
-  const listItem = listItems
-    .sort((a, b) => Number(a.state?.index ?? 9999) - Number(b.state?.index ?? 9999))
-    .find((object) => object.state?.index === ordinal || object.aliases?.some((alias) => alias.includes(`第 ${ordinal}`)))
+  const matches = findObjectsByOrdinal(snapshot, ordinal)
+  return matches.length === 1 ? matches[0] : undefined
+}
 
-  if (listItem) return listItem
-
-  const visibleListItem = listItems.at(ordinal - 1)
-  if (visibleListItem) return visibleListItem
-
-  return snapshot.visibleObjects
-    .filter((object) => ["tab", "option", "menuitem", "command_item"].includes(object.role))
-    .at(ordinal - 1)
+function findObjectsByOrdinal(snapshot: InteractionSnapshot, ordinal: number): InteractionObject[] {
+  const rows = snapshot.visibleObjects.filter(object => ["list_item", "row"].includes(object.role))
+  if (rows.length) return ordinalMatches(rows, ordinal)
+  const items = snapshot.visibleObjects.filter(object => object.type === "composite" && object.role !== "dialog")
+  return ordinalMatches(items.length ? items : snapshot.visibleObjects.filter(object =>
+    ["tab", "option", "menuitem", "command_item"].includes(object.role)
+  ), ordinal)
 }
 
 export function findObjectBySpokenText(
@@ -284,31 +285,33 @@ export function findObjectsBySpokenText(
     })
     .filter((match): match is ObjectMatch => Boolean(match))
 
-  if (exact.length) return exact
+  if (exact.length) return preferRenderedMatches(exact)
 
-  return objects
+  const partial = objects
     .map((object) => {
       const matched = getSpokenNames(object).some((name) => {
         const normalized = normalizeSpeech(name)
-        return normalized.includes(query) || query.includes(normalized)
+        return Boolean(normalized) && (normalized.includes(query) || query.includes(normalized))
       })
       return matched ? createObjectMatch(object, 0.52, "text_contains") : undefined
     })
     .filter((match): match is ObjectMatch => Boolean(match))
+  return preferRenderedMatches(partial)
 }
 
-function findSelectableControl(snapshot: InteractionSnapshot): InteractionObject | undefined {
-  return snapshot.visibleObjects.find((object) => object.primitiveActions?.includes("selectByIndex"))
+function preferRenderedMatches(matches: ObjectMatch[]): ObjectMatch[] {
+  const objects = new Set(preferRenderedEntities(matches.map(match => match.object)))
+  return matches.filter(match => objects.has(match.object))
 }
 
-function findSelectableControlByOption(
+function findSelectableControlsByOption(
   snapshot: InteractionSnapshot,
   text: string
-): InteractionObject | undefined {
+): InteractionObject[] {
   const query = normalizeSpeech(text)
-  if (!query) return undefined
+  if (!query) return []
 
-  return snapshot.visibleObjects.find((object) => {
+  return snapshot.visibleObjects.filter((object) => {
     if (!object.primitiveActions?.includes("selectByLabel")) return false
     const options = object.state?.options
     if (!Array.isArray(options)) return false
@@ -320,7 +323,7 @@ function findSelectableControlByOption(
         .filter((value): value is string => typeof value === "string")
         .some((value) => {
           const normalized = normalizeSpeech(value)
-          return normalized === query || normalized.includes(query) || query.includes(normalized)
+          return Boolean(normalized) && (normalized.includes(query) || query.includes(normalized))
         })
     })
   })
@@ -340,15 +343,21 @@ function resolveDialogIntent(
 
   const dialog = snapshot.visibleObjects.find((object) => object.id === modalContext.id)
   const childIds = new Set(dialog?.children ?? [])
-  const target = snapshot.visibleObjects.find((object) => {
+  const targets = snapshot.visibleObjects.filter((object) => {
     if (!childIds.has(object.id)) return false
     const names = getSpokenNames(object).map(normalizeSpeech)
     if (intent === "cancel") return names.some((name) => /取消|关闭/.test(name))
-    return names.some((name) => /确认|确定|好的|好/.test(name))
+    return names.some((name) => /^(?:确认(?:执行|操作|删除|提交)?|确定|好的|好)$/.test(name))
   })
 
-  if (!target) return undefined
-
+  if (targets.length !== 1) {
+    return { status: targets.length ? "needs_clarification" : "not_found", utterance: text, intent,
+      confidence: 0, reason: "当前弹窗没有唯一匹配的操作" }
+  }
+  const [target] = targets
+  if (matchingDomainActions(target, intent).length > 1) {
+    return { status: "needs_clarification", utterance: text, intent, confidence: 0, reason: "弹窗中有多个匹配操作" }
+  }
   const action = chooseAction(target, intent)
   return {
     status: "resolved",
@@ -391,7 +400,7 @@ function extractTargetText(text: string, intent: string): string {
   if (intent === "uncomplete") {
     return (
       extractTargetFromCompletionText(text, [
-        /^(?:帮我|请|麻烦)?(?:把|将)?(.+?)(?:取消完成|取消勾选|标记为?未完成|改成未完成|改为未完成|设为未完成|恢复未完成)$/,
+        /^(?:帮我|请|麻烦)?(?:把|将)?(.+?)(?:取消完成|取消勾选|(?:标记为?|标成|改成|改为|设置[成为]|设为|置为|恢复为?)未完成)$/,
         /^(?:取消完成|取消勾选|恢复)(.+)$/,
       ]) ?? text.replace(commandWords.uncomplete, "").trim()
     )
@@ -431,6 +440,7 @@ function createObjectMatch(
 
 function isDeicticReference(text: string, targetText: string): boolean {
   if (!/(这个|那个|它|这项|那项|该项|此项|这里|那里)/.test(text)) return false
+  if (/(?:这个|那个|这项|那项)(?:任务|按钮|按键|选项|开关|输入框|文本框|搜索框|弹窗|对话框)(?:标记为?完成|完成|勾选|删除|打开|关闭)?[。！!\s]*$/.test(text)) return true
   if (targetText && targetText !== text && normalizeSpeech(removeDeicticWords(targetText))) return false
 
   const remainder = normalizeSpeech(text)
@@ -445,28 +455,36 @@ function removeDeicticWords(value: string): string {
   return value.replace(/(这个|那个|它|这项|那项|该项|此项|这里|那里)/g, "")
 }
 
-function findDeicticObject(
+function findDeicticMatches(
   snapshot: InteractionSnapshot,
-  intent: string
-): InteractionObject[] {
-  const ids = [
-    ...snapshot.unifiedFocus.selectedObjectIds,
-    snapshot.unifiedFocus.semanticFocus?.objectId,
-    ...snapshot.unifiedFocus.recentTargets.map((target) => target.objectId),
-    snapshot.unifiedFocus.inputFocus?.objectId,
-  ].filter((id): id is string => Boolean(id))
-
-  const seen = new Set<string>()
-  const targets = ids
-    .map((id) => resolveFocusableBusinessObject(snapshot.visibleObjects, id, intent))
-    .filter((object): object is InteractionObject => Boolean(object))
-    .filter((object) => {
-      if (seen.has(object.id)) return false
-      seen.add(object.id)
-      return true
-    })
-
-  return targets
+  intent: string,
+  text: string,
+  recentEvents: IntentResolverContext["recentEvents"]
+): ObjectMatch[] {
+  const focus = snapshot.unifiedFocus
+  const expression = text.match(/(?:这个|那个|这项|那项)(?:任务|按钮|按键|选项|开关|输入框|文本框|搜索框|弹窗|对话框)/)?.[0]
+  if (expression) {
+    const pointer = latestPointerActivation(recentEvents ?? [], snapshot.contextEpoch)
+    const raw = snapshot.visibleObjects.find(object => object.type === "raw" && object.id === pointer?.target)
+    if (raw && matchesDeicticExpression(raw, expression)) {
+      const quality = validConfidence(pointer?.confidence ?? 1)
+      return quality ? [createObjectMatch(raw, 0.86 * quality, "deictic")] : []
+    }
+  }
+  const current = focus.selectedObjectIds.map(objectId => ({ objectId, confidence: 1 }))
+  if (focus.semanticFocus) current.push(focus.semanticFocus)
+  const cues = current.length ? current : [...focus.recentTargets, ...(focus.inputFocus ? [focus.inputFocus] : [])]
+  const matches = new Map<string, ObjectMatch>()
+  for (const cue of cues) {
+    const object = resolveFocusableBusinessObject(snapshot.visibleObjects, cue.objectId, intent)
+    if (!object || (expression && !matchesDeicticExpression(object, expression))) continue
+    // The legacy adapter converts a match to an explicit ID, so preserve pointing uncertainty here.
+    const confidence = 0.86 * validConfidence(cue.confidence)
+    if (confidence > (matches.get(object.id)?.confidence ?? 0)) {
+      matches.set(object.id, createObjectMatch(object, confidence, "deictic"))
+    }
+  }
+  return [...matches.values()]
 }
 
 function resolveFocusableBusinessObject(
@@ -515,120 +533,38 @@ function chooseAction(
   intent: string,
   options: { ordinal?: number; targetText?: string } = {}
 ): { actionId?: string; primitiveAction?: PrimitiveAction; params?: Record<string, unknown> } | undefined {
-  const actions = object.actions ?? []
-  const primitiveActions = object.primitiveActions ?? []
+  const actions = matchingDomainActions(object, intent)
+  if (actions.length > 1) return undefined
+  if (actions.length === 1) return { actionId: actions[0] }
 
-  // 中文：优先选择业务 action；只有没有匹配时才回退到 DOM primitive，确保业务逻辑可统一校验。
-  // English: Domain actions are preferred; DOM primitives are fallback paths so business logic stays centrally validated.
-  const domain = (suffixes: string[]) =>
-    actions.find((action) =>
-      suffixes.some((suffix) =>
-        suffix.startsWith(".")
-          ? action.endsWith(suffix)
-          : action === suffix || action.endsWith(`.${suffix}`)
-      )
-    )
-  const primitive = (candidates: PrimitiveAction[]) =>
-    primitiveActions.find((action) => candidates.includes(action))
-
-  if (intent === "complete") {
-    const actionId = domain([".complete", "complete"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["check", "toggle"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "uncomplete") {
-    const actionId = domain([".uncomplete", "uncomplete"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["uncheck", "toggle"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "delete") {
-    const actionId = domain([".delete", "delete"])
-    if (actionId) return { actionId }
-  }
-
-  if (intent === "open") {
-    const actionId = domain([".open", ".goto", ".navigate", "open", "turnOn", "goto", "navigate"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["check", "open", "toggle", "press"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "close") {
-    const actionId = domain([".close", ".turnOff", "close", "turnOff", "cancel"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["uncheck", "close", "toggle", "press"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
+  const supported = new Set<PrimitiveAction>(object.primitiveActions)
   if (intent === "select") {
-    const actionId = domain([".filter", ".select", ".goto", ".navigate", "switchTo", "goto", "navigate"])
-    if (actionId) return { actionId }
-    if (options.ordinal && primitiveActions.includes("selectByIndex")) {
+    if (options.ordinal && supported.has("selectByIndex")) {
       return { primitiveAction: "selectByIndex", params: { index: options.ordinal } }
     }
-    if (options.targetText && primitiveActions.includes("selectByLabel")) {
+    if (options.targetText && supported.has("selectByLabel")) {
       return { primitiveAction: "selectByLabel", params: { label: options.targetText } }
     }
-    const primitiveAction = primitive(["selectByLabel", "press"])
-    if (primitiveAction) return { primitiveAction }
   }
 
-  if (intent === "navigate") {
-    const actionId = domain([".goto", ".navigate", ".open", "goto", "navigate", "open", "switchTo"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["press", "open"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "confirm") {
-    const actionId = domain([".confirm", "confirm"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["press"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "cancel") {
-    const actionId = domain([".cancel", "cancel", ".close"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["close", "press"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "increase") {
-    const actionId = domain([".increase", "increase"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["increase"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "decrease") {
-    const actionId = domain([".decrease", "decrease"])
-    if (actionId) return { actionId }
-    const primitiveAction = primitive(["decrease"])
-    if (primitiveAction) return { primitiveAction }
-  }
-
-  if (intent === "add") {
-    const actionId = domain([".add", "add"])
-    if (actionId) return { actionId }
-  }
-
-  if (["complete", "uncomplete", "delete", "increase", "decrease", "add"].includes(intent)) {
-    return undefined
-  }
-
-  const actionId = domain([".confirm", ".add", ".open"])
-  if (actionId) return { actionId }
-
-  const primitiveAction = primitive(["press", "confirm", "select", "focus"])
-  if (primitiveAction) return { primitiveAction }
-
-  return undefined
+  // Prefer setting the requested state over toggling an already-correct control.
+  const primitiveAction = primitivePreferences.get(intent)?.find(action => supported.has(action))
+  return primitiveAction ? { primitiveAction } : undefined
 }
+
+const primitivePreferences = new Map<string, PrimitiveAction[]>([
+  ["complete", ["check", "toggle"]],
+  ["uncomplete", ["uncheck", "toggle"]],
+  ["open", ["check", "open", "toggle", "press"]],
+  ["close", ["uncheck", "close", "toggle", "press"]],
+  ["select", ["press"]],
+  ["navigate", ["press", "open"]],
+  ["confirm", ["press"]],
+  ["cancel", ["close", "press"]],
+  ["increase", ["increase"]],
+  ["decrease", ["decrease"]],
+  ["click", ["press", "confirm", "select", "focus"]],
+])
 
 function getSpokenNames(object: InteractionObject): string[] {
   return [object.label, ...(object.aliases ?? [])].filter(Boolean) as string[]

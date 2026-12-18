@@ -34,6 +34,13 @@ export default defineConfig({
       },
   test: {
     environment: "jsdom",
+    // Newer Node versions can shadow jsdom's per-origin localStorage with an unconfigured global.
+    poolOptions: {
+      forks: {
+        execArgv: process.allowedNodeEnvironmentFlags.has("--no-experimental-webstorage")
+          ? ["--no-experimental-webstorage"] : [],
+      },
+    },
     include: ["src/**/*.test.tsx"],
   },
 })

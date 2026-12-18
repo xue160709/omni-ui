@@ -37,13 +37,13 @@ A resolver converts user input into candidate actions and targets. Local rules r
 
 ## Target References
 
-Resolvers can point at targets by explicit id, label, ordinal, recent GUI focus, semantic focus, or deictic language such as "this button." For ordinal phrases, prefer adding `state.index` to repeated business objects when the order is domain-significant. If no indexed object matches, OmniUI falls back to the visible snapshot order.
+Resolvers can point at targets by explicit id, label, ordinal, recent GUI focus, semantic focus, or deictic language such as "this button." For ordinal phrases, prefer adding `state.index` to repeated business objects when the order is domain-significant. Within the target scope, an explicit index is authoritative. A missing number stays unmatched and duplicate numbers need clarification. When the scope has no explicit indexes, the resolver can use spoken ordinal aliases or visible order. The React list runtime counts visible rows in DOM order.
 
-Recent and deictic references are intentionally time-bound. "The previous one" stops matching after the recent target window, and expressions such as "this button" filter focused/recent targets by role or entity type before dispatch.
+Selection, keyboard input focus and semantic focus can point to different objects. A new selection after the utterance window cannot supply the missing target of an older command. Recent and deictic references are intentionally time-bound. "The previous one" stops matching after the recent target window, and expressions such as "this button" filter focused/recent targets by role or entity type before dispatch.
 
 ## Fusion
 
-Fusion ranks resolver hypotheses against GUI evidence: explicit ids, labels, ordinal references, focus, recent pointer events, model target hints, and action compatibility. The default weights are conservative: semantic confidence gives the base score, GUI evidence can lift a candidate, and close scores still ask for clarification.
+Fusion combines resolver confidence with explicit ids, labels, ordinal references, focus, recent pointer events, model target hints and action compatibility. The runtime asks for clarification when credible alternatives remain close, required slots are missing or the recognition is unreliable.
 
 Use `FusionRankerOptions.weights` when your UI needs different behavior. Dense dashboards usually benefit from lower label/contains weights and a higher `minConfidenceMargin`; voice-heavy flows may increase `eventWindowBeforeMs`, `pointerActivation`, or `recentGuiTargetHalfLifeMs` so a recent click remains meaningful while speech recognition finishes. Keep `modelSuggestedTarget` weak unless the model resolver is backed by server-side validation.
 

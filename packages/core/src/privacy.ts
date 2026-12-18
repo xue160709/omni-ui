@@ -1,9 +1,18 @@
+import {
+  actionSpecToManifestAction,
+  createLlmManifestContext,
+  type LlmInteractionManifest,
+} from "./manifest"
+import { redactObjectState, redactJsonValue, redactText } from "./redaction"
 import type {
   InteractionEvent,
   InteractionObject,
   InteractionSnapshot,
+  PageObject,
   RegisteredActionSpec,
 } from "./types"
+
+export { isSensitiveFieldName, looksSensitive, redactInteractionState, redactText } from "./redaction"
 
 export type ModelSnapshotProjectionOptions = {
   maxObjects?: number
@@ -13,34 +22,70 @@ export type ModelSnapshotProjectionOptions = {
   enforceModelCallable?: boolean
 }
 
+type ModelSnapshot = Omit<InteractionSnapshot, "manifest"> & { manifest?: LlmInteractionManifest }
+
 export function projectSnapshotForModel(
   snapshot: InteractionSnapshot,
   options: ModelSnapshotProjectionOptions = {}
-): InteractionSnapshot {
-  const allowedActionIds = new Set(options.allowedActionIds ?? [])
+): ModelSnapshot {
   const enforceModelCallable = options.enforceModelCallable ?? true
-  const actionSpecs = Object.fromEntries(
-    Object.entries(snapshot.actionSpecs).filter(([id, spec]) => {
-      if (enforceModelCallable && spec.modelCallable !== true) return false
-      if (allowedActionIds.size === 0) return true
-      return allowedActionIds.has(id) || [...allowedActionIds].some((item) => item.endsWith("*") && id.startsWith(item.slice(0, -1)))
-    })
-  ) as Record<string, RegisteredActionSpec>
+  const isActionAllowed = (id: string) => {
+    const spec = snapshot.actionSpecs[id]
+    if (spec?.modelCallable === false || (enforceModelCallable && spec?.modelCallable !== true)) return false
+    if (options.allowedActionIds === undefined) return true
+    return Boolean(spec) && options.allowedActionIds.some(item =>
+      item === id || (item.endsWith("*") && id.startsWith(item.slice(0, -1)))
+    )
+  }
+  // Keep only declarative fields. A completion callback must never receive execution hooks.
+  const actionSpecs: Record<string, RegisteredActionSpec> = Object.fromEntries(
+    Object.entries(snapshot.actionSpecs)
+      .filter(([id, spec]) => spec.id === id && isActionAllowed(id))
+      .map(([id, spec]) => [id, {
+        ...actionSpecToManifestAction(spec),
+        modelCallable: spec.modelCallable,
+        voiceCallable: spec.voiceCallable,
+      }])
+  )
   const actionIds = new Set(Object.keys(actionSpecs))
   const sortedObjects = sortObjectsForModel(snapshot)
   const maxObjects = Math.max(0, options.maxObjects ?? sortedObjects.length)
+  const visibleObjects = sortedObjects.slice(0, maxObjects).map(object =>
+    redactInteractionObjectForModel(object, actionIds, options)
+  )
+  const visibleIds = new Set(visibleObjects.map(object => object.id))
+  const manifest = snapshot.manifest && createLlmManifestContext({
+    ...snapshot.manifest,
+    objects: snapshot.manifest.objects?.filter(object => visibleIds.has(object.id)),
+  }, isActionAllowed)
 
   return {
-    ...snapshot,
+    snapshotId: snapshot.snapshotId,
+    stateVersion: snapshot.stateVersion,
+    contextHash: snapshot.contextHash,
+    contextEpoch: snapshot.contextEpoch,
+    focusRevision: snapshot.focusRevision,
+    eventSequence: snapshot.eventSequence,
+    focus: snapshot.focus,
+    unifiedFocus: snapshot.unifiedFocus,
     actionSpecs,
+    manifest,
+    page: snapshot.page && {
+      ...redactInteractionObjectForModel(snapshot.page, actionIds, options),
+      type: "page",
+      title: redactText(snapshot.page.title),
+      route: redactText(snapshot.page.route),
+    },
+    contextStack: snapshot.contextStack.map(context => ({ ...context, title: redactText(context.title) })),
+    session: snapshot.session && {
+      id: redactText(snapshot.session.id),
+      language: redactText(snapshot.session.language),
+      device: redactText(snapshot.session.device),
+    },
     recentEvents: options.includeRecentEvents
       ? snapshot.recentEvents.map(redactInteractionEvent)
       : [],
-    visibleObjects: sortedObjects.slice(0, maxObjects).map((object) =>
-      redactInteractionObjectForModel(object, actionIds, {
-        includePrimitiveActions: options.includePrimitiveActions,
-      })
-    ),
+    visibleObjects,
   }
 }
 
@@ -49,44 +94,35 @@ export function redactInteractionObjectForModel(
   allowedActionIds: Set<string> = new Set(object.actions ?? []),
   options: { includePrimitiveActions?: boolean } = {}
 ): InteractionObject {
+  const page = object.type === "page" ? object as PageObject : undefined
   return {
-    ...object,
-    state: redactInteractionState(object.state),
-    actions: object.actions?.filter((actionId) => allowedActionIds.has(actionId)),
+    id: object.id,
+    type: object.type,
+    role: object.role,
+    source: object.source,
+    parent: object.parent,
+    children: object.children,
+    primaryControl: object.primaryControl,
+    entity: object.entity && { type: object.entity.type, id: object.entity.id },
+    executeScope: object.executeScope,
+    indexBy: object.indexBy,
+    ...(page && { title: redactText(page.title), route: redactText(page.route) }),
+    label: redactText(object.label),
+    aliases: object.aliases?.map(alias => redactText(alias)),
+    options: object.options?.map(option => ({ label: redactText(option.label), value: redactText(option.value) })),
+    state: redactObjectState(object),
+    actions: object.actions?.filter(actionId => allowedActionIds.has(actionId)),
     primitiveActions: options.includePrimitiveActions ? object.primitiveActions : undefined,
   }
-}
-
-export function redactInteractionState(value: unknown): Record<string, unknown> | undefined {
-  const redacted = redactJsonValue(value, "$")
-  return redacted && typeof redacted === "object" && !Array.isArray(redacted)
-    ? (redacted as Record<string, unknown>)
-    : undefined
 }
 
 export function redactInteractionEvent(event: InteractionEvent): InteractionEvent {
   return {
     ...event,
-    text: event.modality === "voice" ? redactText(event.text) : event.text,
+    text: redactText(event.text),
+    targetHint: redactText(event.targetHint),
     value: redactJsonValue(event.value, "value"),
   }
-}
-
-export function redactText(text: string | undefined): string | undefined {
-  if (!text) return text
-  if (looksSensitive(text)) return "[redacted]"
-  return text
-}
-
-export function isSensitiveFieldName(name: string): boolean {
-  return /password|passcode|otp|token|api[_-]?key|secret|card|cvv|authorization|cookie/i.test(name)
-}
-
-export function looksSensitive(value: string): boolean {
-  return (
-    /(?:sk|pk|api|token|secret)[_-]?[a-z0-9]{12,}/i.test(value) ||
-    /\b\d{3,4}\b/.test(value) && /otp|code|验证码|动态码/i.test(value)
-  )
 }
 
 function sortObjectsForModel(snapshot: InteractionSnapshot): InteractionObject[] {
@@ -110,63 +146,4 @@ function sortObjectsForModel(snapshot: InteractionSnapshot): InteractionObject[]
     if (object.type === "page") value += 10
     return value
   }
-}
-
-function redactJsonValue(value: unknown, path: string, seen = new WeakSet<object>()): unknown {
-  const key = path.split(".").at(-1) ?? path
-  if (isSensitiveFieldName(key)) return "[redacted]"
-
-  if (value == null) return value
-  if (typeof value === "string") return looksSensitive(value) ? "[redacted]" : value
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
-  if (typeof value === "boolean") return value
-  if (typeof value === "bigint") return value.toString()
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "undefined") return undefined
-  if (value instanceof Date) return value.toISOString()
-
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return undefined
-    seen.add(value)
-    const output = value
-      .map((item, index) => redactJsonValue(item, `${path}.${index}`, seen))
-      .filter((item) => typeof item !== "undefined")
-    seen.delete(value)
-    return output
-  }
-
-  if (typeof value === "object") {
-    if (seen.has(value)) return undefined
-    seen.add(value)
-    const record = value as Record<string, unknown>
-
-    if (isInputState(record)) {
-      return {
-        hasValue: typeof record.value === "string" ? record.value.length > 0 : Boolean(record.value),
-        length: typeof record.value === "string" ? record.value.length : undefined,
-        inputType: typeof record.inputType === "string" ? record.inputType : undefined,
-        required: typeof record.required === "boolean" ? record.required : undefined,
-        invalid: typeof record.invalid === "boolean" ? record.invalid : undefined,
-      }
-    }
-
-    const output: Record<string, unknown> = {}
-    Object.entries(record).forEach(([itemKey, item]) => {
-      const redacted = redactJsonValue(item, `${path}.${itemKey}`, seen)
-      if (typeof redacted !== "undefined") output[itemKey] = redacted
-    })
-    seen.delete(value)
-    return output
-  }
-
-  return undefined
-}
-
-function isInputState(value: Record<string, unknown>): boolean {
-  return (
-    "value" in value &&
-    (typeof value.inputType === "string" ||
-      typeof value.required === "boolean" ||
-      typeof value.invalid === "boolean" ||
-      typeof value.hasValue === "boolean")
-  )
 }

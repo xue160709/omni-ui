@@ -1,7 +1,9 @@
+import { isNegativeOrQuestion, matchesDeicticExpression, ordinalMatches, preferRenderedEntities } from "./references"
+import { validConfidence } from "./confidence"
 import { actionMatchesObject } from "./action-registry"
 import { normalizePrimitiveAction, normalizePrimitiveActions } from "./primitive"
 import { validateCommandScope } from "./scope"
-import { temporalDecay, type FusionContext } from "./fusion-context"
+import { focusAtUtterance, latestPointerActivation, selectFusionEvents, temporalDecay, type FusionContext } from "./fusion-context"
 import type {
   FusionEvidence,
   InteractionDecision,
@@ -11,6 +13,22 @@ import type {
 import type { InteractionObject, InteractionSnapshot, PrimitiveAction } from "./types"
 
 export type FusionRankerInput = InteractionSnapshot | FusionContext
+
+// Recognition quality and target certainty answer different questions.
+export function isReliableVoiceConfidence(value: number | undefined): boolean {
+  return value === undefined || (Number.isFinite(value) && value >= 0.6 && value <= 1)
+}
+
+export const defaultConfidenceMargin = 0.12
+
+/** When recognition disagrees about consent, no choice of target can resolve that ambiguity. */
+export function hasConflictingVoiceIntent(input: Pick<FusionContext["utterance"], "confidence" | "nBest">): boolean {
+  const primary = validConfidence(input.confidence ?? 1)
+  return input.nBest?.some(alternative => {
+    const score = validConfidence(alternative.confidence ?? input.confidence ?? 1)
+    return score > 0 && score >= primary - defaultConfidenceMargin && isNegativeOrQuestion(alternative.text)
+  }) ?? false
+}
 
 export type FusionWeights = {
   hypothesisConfidence: number
@@ -88,6 +106,8 @@ export const defaultFusionWeights: FusionWeights = {
 
 export type FusionRankerOptions = {
   minAutoExecuteScore?: number
+  /** Minimum model hypothesis confidence before GUI evidence can support execution. Defaults to 0.7. */
+  minModelConfidence?: number
   minClarificationCandidateScore?: number
   minConfidenceMargin?: number
   weights?: Partial<FusionWeights>
@@ -109,6 +129,7 @@ export type FusionRankerResult =
       status: "needs_clarification"
       candidates: RankedInteractionCandidate[]
       reason: string
+      missingSlots?: string[]
     }
   | {
       status: "not_found"
@@ -121,11 +142,34 @@ export function rankInteractionCandidates(
   hypotheses: SemanticIntentHypothesis[],
   options: FusionRankerOptions = {}
 ): FusionRankerResult {
+  if (isFusionContext(input)) {
+    if (isNegativeOrQuestion(input.utterance.text)) {
+      return { status: "not_found", candidates: [], reason: "未收到明确的执行指令" }
+    }
+    if (hasConflictingVoiceIntent(input.utterance)) {
+      return { status: "needs_clarification", candidates: [], reason: "语音候选对是否执行存在分歧，请重述指令" }
+    }
+  }
+  const weights = resolveFusionWeights(options)
   const snapshot = getFusionSnapshot(input)
   const now = getFusionNow(input, options)
-  const candidates = hypotheses.flatMap((hypothesis) =>
-    createCandidatesForHypothesis(input, hypothesis, options)
-  )
+  const referenceAt = getFusionReferenceAt(input, options)
+  if (!isFusionContext(input)) {
+    // Snapshot consumers can supply either event order. Use the same clock as the turn path.
+    const recentEvents = selectFusionEvents(snapshot.recentEvents, {
+      finalAt: referenceAt, contextEpoch: snapshot.contextEpoch,
+      beforeMs: weights.eventWindowBeforeMs, afterMs: weights.eventWindowAfterMs,
+    })
+    input = {
+      ...snapshot, recentEvents,
+      unifiedFocus: focusAtUtterance(snapshot, referenceAt, weights.eventWindowAfterMs, weights.recentGuiTargetMaxAgeMs, recentEvents),
+    }
+    options = { ...options, referenceAt }
+  }
+  const candidates = hypotheses
+    .filter(h => validConfidence(h.confidence) > 0)
+    .flatMap(hypothesis => createCandidatesForHypothesis(input, hypothesis, options))
+    .filter(candidate => Number.isFinite(candidate.score))
   const hypothesisConfidence = new Map(
     hypotheses.map((hypothesis) => [hypothesis.id, hypothesis.confidence])
   )
@@ -152,7 +196,7 @@ export function rankInteractionCandidates(
 
   const minAutoExecuteScore = options.minAutoExecuteScore ?? options.minimumScore ?? 0.82
   const minClarificationCandidateScore = options.minClarificationCandidateScore ?? 0.45
-  const minConfidenceMargin = options.minConfidenceMargin ?? options.margin ?? 0.12
+  const minConfidenceMargin = options.minConfidenceMargin ?? options.margin ?? defaultConfidenceMargin
   const [top, second] = accepted
 
   if (top.score < minClarificationCandidateScore) {
@@ -163,19 +207,30 @@ export function rankInteractionCandidates(
     }
   }
 
-  if (top.score < minAutoExecuteScore) {
+  const winner = hypotheses.find(item => item.id === top.hypothesisId)
+  if (winner?.missingSlots?.length) {
     return {
       status: "needs_clarification",
-      candidates: deduped,
-      reason: "候选置信度不足",
+      candidates: accepted.slice(0, 5),
+      reason: "missing_slots",
+      missingSlots: [...new Set(winner.missingSlots)],
     }
   }
 
-  if (
-    second &&
-    top.score - second.score < minConfidenceMargin &&
-    !isPerfectExplicitDomainWinner(top, second, resolveFusionWeights(options))
-  ) {
+  const asrConfidence = winner?.asrConfidence ?? (isFusionContext(input) ? input.utterance.confidence : undefined)
+  const weakModel = winner?.source === "llm" && winner.confidence < (options.minModelConfidence ?? 0.7)
+  if (top.score < minAutoExecuteScore || winner?.requiresClarification || weakModel || !isReliableVoiceConfidence(asrConfidence)) {
+    return {
+      status: "needs_clarification",
+      candidates: accepted.slice(0, 5),
+      reason: winner?.requiresClarification ? winner.reason ?? "target_ambiguous" : "候选置信度不足",
+    }
+  }
+
+  if (accepted.slice(1).some(other =>
+    top.score - other.score < minConfidenceMargin &&
+    !isPerfectExplicitDomainWinner(snapshot, top, other, weights)
+  )) {
     return {
       status: "needs_clarification",
       candidates: accepted.slice(0, 5),
@@ -209,11 +264,16 @@ export function rankInteractionCandidates(
 // same-labeled raw DOM fallback button. Such a target should not be forced into clarification just because a weak
 // fallback candidate happens to sit close in score.
 function isPerfectExplicitDomainWinner(
+  snapshot: InteractionSnapshot,
   top: RankedInteractionCandidate,
   second: RankedInteractionCandidate,
   weights: FusionWeights
 ): boolean {
+  if (!second.primitiveAction || second.actionId) return false
+  const label = snapshot.visibleObjects.find(object => object.id === top.targetId)?.label
+  const fallbackLabel = snapshot.visibleObjects.find(object => object.id === second.targetId)?.label
   return (
+    Boolean(label && fallbackLabel && normalize(label) && normalize(label) === normalize(fallbackLabel)) &&
     top.score >= weights.explicitDomainWinnerMinScore &&
     top.score > second.score &&
     Boolean(top.actionId) &&
@@ -231,12 +291,13 @@ function createCandidatesForHypothesis(
   const snapshot = getFusionSnapshot(input)
   const targets = resolveHypothesisTargets(input, hypothesis, options)
 
-  return targets.map((target, index) => {
-    const weights = resolveFusionWeights(options)
-    const action = resolveCandidateAction(snapshot, target, hypothesis)
+  const weights = resolveFusionWeights(options)
+  return targets.map((target) => {
+    const action = resolveCandidateAction(snapshot, target, hypothesis,
+      isFusionContext(input) ? input.utterance.modality : undefined)
     const actionId = action.actionId
     const primitiveAction = action.primitiveAction
-    const evidence = scoreEvidence(input, target, hypothesis, index, options)
+    const evidence = scoreEvidence(input, target, hypothesis, options)
     const score = clamp01(
       hypothesis.confidence * weights.hypothesisConfidence +
         evidence.reduce((sum, item) => sum + item.score, 0)
@@ -260,7 +321,8 @@ function createCandidatesForHypothesis(
 function resolveCandidateAction(
   snapshot: InteractionSnapshot,
   target: InteractionObject,
-  hypothesis: SemanticIntentHypothesis
+  hypothesis: SemanticIntentHypothesis,
+  inputModality?: "text" | "voice"
 ): { actionId?: string; primitiveAction?: PrimitiveAction } {
   const actionHint = hypothesis.actionHint
   if (actionHint) {
@@ -279,8 +341,8 @@ function resolveCandidateAction(
     .filter((spec) => spec.implicitSelection?.enabled === true)
     .filter((spec) => (spec.risk ?? "medium") === "low")
     .filter((spec) => {
-      const modality = hypothesis.source === "llm" ? "assistant" : "voice"
-      return !spec.implicitSelection?.modalities || spec.implicitSelection.modalities.includes(modality)
+      const modality = hypothesis.source === "llm" ? "assistant" : inputModality
+      return !spec.implicitSelection?.modalities || (modality && spec.implicitSelection.modalities.includes(modality))
     })
 
   if (eligibleDomainActions.length === 1) {
@@ -326,17 +388,23 @@ function resolveHypothesisTargets(
   }
 
   if (reference.kind === "ordinal") {
-    const indexed = snapshot.visibleObjects.filter((object) => object.state?.index === reference.index)
-    if (indexed.length) return indexed
-    const fallback = resolveVisibleOrderOrdinalTarget(snapshot, reference.index, reference.scopeHint)
-    return fallback ? [fallback] : []
+    if (!Number.isSafeInteger(reference.index) || reference.index < 1) return []
+    const scoped = snapshot.visibleObjects.filter(object =>
+      object.type !== "page" && matchesOrdinalScopeHint(object, reference.scopeHint)
+    )
+    return ordinalMatches(scoped, reference.index)
   }
 
   if (reference.kind === "deictic") {
     const referenceAt = getFusionReferenceAt(input, options)
     const weights = resolveFusionWeights(options)
     const targetIds = [
+      ...focus.selectedObjectIds,
       focus.semanticFocus?.objectId,
+      focus.inputFocus?.objectId,
+      ...getFusionEvents(input)
+        .filter(event => event.type === "gui.pointer.activated")
+        .map(event => event.target),
       ...focus.recentTargets
         .filter((item) => isRecentFocusTarget(item.timestamp, referenceAt, weights))
         .map((item) => item.objectId),
@@ -349,14 +417,17 @@ function resolveHypothesisTargets(
 
   if (reference.kind === "label") {
     const query = normalize(reference.text)
-    return snapshot.visibleObjects.filter((object) =>
-      [object.label, ...(object.aliases ?? [])]
+    if (!query) return []
+    const exact: InteractionObject[] = []
+    const partial: InteractionObject[] = []
+    for (const object of snapshot.visibleObjects) {
+      const names = [object.label, ...(object.aliases ?? [])]
         .filter((value): value is string => typeof value === "string")
-        .some((value) => {
-          const name = normalize(value)
-          return name === query || name.includes(query) || query.includes(name)
-        })
-    )
+        .map(normalize).filter(Boolean)
+      if (names.includes(query)) exact.push(object)
+      else if (names.some(name => name.includes(query) || query.includes(name))) partial.push(object)
+    }
+    return preferRenderedEntities(exact.length ? exact : partial)
   }
 
   if (hypothesis.modelTargetIdHint) {
@@ -370,7 +441,6 @@ function scoreEvidence(
   input: FusionRankerInput,
   target: InteractionObject,
   hypothesis: SemanticIntentHypothesis,
-  index: number,
   options: FusionRankerOptions = {}
 ): FusionEvidence[] {
   const focus = getFusionFocus(input)
@@ -384,35 +454,37 @@ function scoreEvidence(
   if (reference.kind === "label") evidence.push(...scoreLabelEvidence(target, reference.text, weights))
   if (reference.kind === "ordinal") evidence.push({ type: "ordinal", score: weights.ordinal, objectId: target.id })
   if (focus.selectedObjectIds.includes(target.id)) evidence.push({ type: "gui_selection", score: weights.guiSelection, objectId: target.id })
-  if (focus.semanticFocus?.objectId === target.id) evidence.push({ type: "semantic_focus", score: weights.semanticFocus, objectId: target.id })
-  if (focus.inputFocus?.objectId === target.id) evidence.push({ type: "input_focus", score: weights.inputFocus, objectId: target.id })
-  const recentFocus = focus.recentTargets.find((item) =>
+  // One activation can appear in the event buffer, semantic focus and recent history.
+  // Score its strongest representation once and retain the originating event for inspection.
+  const cues = new Map<string, FusionEvidence>()
+  const addCue = (
+    type: FusionEvidence["type"],
+    weight: number,
+    cue: { timestamp: number; confidence?: number; eventId?: string; source: string }
+  ) => {
+    const key = cue.eventId ? "event:" + cue.eventId : type === "input_focus"
+      ? "input" : cue.source + ":" + cue.timestamp
+    const score = weight * validConfidence(cue.confidence ?? 1)
+    if (score > (cues.get(key)?.score ?? 0)) {
+      cues.set(key, { type, score, objectId: target.id, timestamp: cue.timestamp, eventId: cue.eventId })
+    }
+  }
+  if (focus.semanticFocus?.objectId === target.id) addCue("semantic_focus", weights.semanticFocus, focus.semanticFocus)
+  if (focus.inputFocus?.objectId === target.id) addCue("input_focus", weights.inputFocus, focus.inputFocus)
+  const recentFocus = focus.recentTargets.find(item =>
     item.objectId === target.id && isRecentFocusTarget(item.timestamp, referenceAt, weights)
   )
   if (recentFocus) {
-    evidence.push({
-      type: "recent_gui_target",
-      score:
-        weights.recentGuiTarget *
-        temporalDecay(recentFocus.timestamp, referenceAt, weights.recentGuiTargetHalfLifeMs),
-      objectId: target.id,
-      timestamp: recentFocus.timestamp,
-    })
+    addCue("recent_gui_target", weights.recentGuiTarget *
+      temporalDecay(recentFocus.timestamp, referenceAt, weights.recentGuiTargetHalfLifeMs), recentFocus)
   }
-  const pointerEvent = [...events]
-    .reverse()
-    .find((event) => event.target === target.id && event.type === "gui.pointer.activated")
+  const pointerEvent = latestPointerActivation(events, getFusionSnapshot(input).contextEpoch, target.id)
   if (pointerEvent) {
-    evidence.push({
-      type: "recent_gui_target",
-      score:
-        weights.pointerActivation *
-        temporalDecay(pointerEvent.timestamp, referenceAt, weights.pointerActivationHalfLifeMs),
-      objectId: target.id,
-      eventId: pointerEvent.id,
-      timestamp: pointerEvent.timestamp,
-    })
+    addCue("recent_gui_target", weights.pointerActivation *
+      temporalDecay(pointerEvent.timestamp, referenceAt, weights.pointerActivationHalfLifeMs),
+      { ...pointerEvent, eventId: pointerEvent.id, source: pointerEvent.modality })
   }
+  evidence.push(...cues.values())
   if (hypothesis.modelTargetIdHint === target.id) evidence.push({ type: "model_suggested_target", score: weights.modelSuggestedTarget, objectId: target.id })
   const normalizedPrimitiveHint = hypothesis.actionHint
     ? normalizePrimitiveAction(hypothesis.actionHint)
@@ -462,19 +534,8 @@ function scoreLabelEvidence(
     }
   }
 
-  return evidence
-}
-
-function resolveVisibleOrderOrdinalTarget(
-  snapshot: InteractionSnapshot,
-  index: number,
-  scopeHint: string | undefined
-): InteractionObject | undefined {
-  if (index < 1) return undefined
-  return snapshot.visibleObjects
-    .filter((object) => object.type !== "page")
-    .filter((object) => matchesOrdinalScopeHint(object, scopeHint))
-    .at(index - 1)
+  // A label and all its aliases describe one lexical match, even if aliases repeat.
+  return evidence.sort((a, b) => b.score - a.score).slice(0, 1)
 }
 
 function matchesOrdinalScopeHint(
@@ -494,7 +555,7 @@ function matchesOrdinalScopeHint(
     .filter((value): value is string => typeof value === "string")
     .some((value) => {
       const normalized = normalize(value)
-      return normalized.includes(query) || query.includes(normalized)
+      return Boolean(normalized) && (normalized.includes(query) || query.includes(normalized))
     })
 }
 
@@ -505,34 +566,6 @@ function isRecentFocusTarget(
 ): boolean {
   if (referenceAt <= 0) return true
   return referenceAt - timestamp <= weights.recentGuiTargetMaxAgeMs
-}
-
-function matchesDeicticExpression(object: InteractionObject, expression: string): boolean {
-  const normalized = normalize(expression)
-  if (!normalized) return true
-  if (/^(这个|这|那个|那|它|this|that|it)$/.test(normalized)) return true
-
-  if (/按钮|按键|button/.test(normalized)) {
-    return ["button", "menuitem", "command_item", "tab"].includes(object.role)
-  }
-  if (/行|项|条|任务|todo|item|row/.test(normalized)) {
-    return object.role === "list_item" || object.role === "row" || object.entity?.type === "task"
-  }
-  if (/输入框|文本框|搜索框|input|field|textbox|search/.test(normalized)) {
-    return ["textbox", "searchbox", "combobox"].includes(object.role)
-  }
-  if (/选项|option/.test(normalized)) {
-    return object.role === "option"
-  }
-  if (/开关|switch/.test(normalized)) {
-    return object.role === "switch"
-  }
-  if (/弹窗|对话框|dialog|modal/.test(normalized)) {
-    return object.role === "dialog"
-  }
-
-  const entityType = object.entity?.type
-  return entityType ? normalized.includes(normalize(entityType)) : true
 }
 
 function hardReject(
@@ -643,7 +676,11 @@ function getFusionNow(input: FusionRankerInput, options: FusionRankerOptions = {
 
 function getFusionReferenceAt(input: FusionRankerInput, options: FusionRankerOptions = {}): number {
   if (isFusionContext(input)) return input.utterance.endedAt ?? input.utterance.finalAt
-  return options.referenceAt ?? options.now ?? latestSnapshotEventAt(input)
+  return options.referenceAt ?? options.now ?? (latestSnapshotEventAt(input) || Math.max(
+    input.unifiedFocus.semanticFocus?.timestamp ?? 0,
+    input.unifiedFocus.inputFocus?.timestamp ?? 0,
+    ...input.unifiedFocus.recentTargets.map(item => item.timestamp),
+  ))
 }
 
 function latestSnapshotEventAt(snapshot: InteractionSnapshot): number {

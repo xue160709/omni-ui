@@ -66,6 +66,8 @@ import "@xue160709/omni-ui-react/styles.css"
 - [Quick Start](docs/getting-started/quick-start.md)
 - [中文 Quick Start](docs/getting-started/quick-start.zh-CN.md)
 - [概念说明](docs/concepts/index.md)
+- [连续交互、打断与恢复](docs/guides/continuous-interaction.zh-CN.md)
+- [多模态融合审查与修复报告](docs/multimodal-fusion-audit.zh-CN.md)
 - [DevTools](docs/guides/devtools.md)
 - [错误码](docs/troubleshooting/error-codes.md)
 - [安全与模型密钥](docs/architecture/security.md)
@@ -85,6 +87,8 @@ npm run dev
 npm run verify:release
 ```
 
+配置好本机模型后，可用 `npm run dev:local` 启动 MLX 和 SenseVoice，见[本机接入与走查](docs/guides/continuous-interaction.zh-CN.md)。
+
 `npm run dev` 启动 `apps/demo-todo` 开发服务器。`npm run verify:release` 会运行类型检查、单测、构建、registry 验证、最小示例和 package tarball consumer 验证。
 
-贡献者说明见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [packages/README.md](packages/README.md)。
+各包的职责和开发说明见[组件包指南](packages/README.md)。

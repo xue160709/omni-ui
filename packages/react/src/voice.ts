@@ -29,61 +29,98 @@ export function useVoiceAdapter(
 ): VoiceAdapterController {
   const interaction = useInteractionApi()
   const optionsRef = React.useRef(options)
-  const mountedRef = React.useRef(true)
+  const interactionRef = React.useRef(interaction)
   optionsRef.current = options
+  interactionRef.current = interaction
+  const activeAdapter = React.useRef(adapter)
+  const session = React.useRef<{
+    owner: VoiceAdapter
+    cancel: () => void
+    stopping: boolean
+  } | null>(null)
 
-  React.useEffect(() => {
-    // 中文：与 runtime.tsx 的 mountedRef 同理，StrictMode 的 mount → cleanup → mount 需要在 setup 阶段复位。
-    // English: Same as runtime.tsx's mountedRef; StrictMode's mount → cleanup → mount needs a reset in the setup phase.
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
+  const release = React.useCallback(() => {
+    const current = session.current
+    if (!current || current.owner !== adapter) return
+    session.current = null
+    current.cancel()
+    if (!current.stopping) {
+      // Also stop adapters that do not implement signal cancellation.
+      const stop = async () => current.owner.stop()
+      void stop().catch(() => {})
     }
-  }, [])
+  }, [adapter])
+
+  const controls = React.useMemo<VoiceAdapterController>(() => ({
+    start: async ({ signal } = {}) => {
+      if (!adapter || activeAdapter.current !== adapter) return
+      session.current?.cancel()
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      if (signal?.aborted) abort()
+      else signal?.addEventListener("abort", abort, { once: true })
+      const current = {
+        owner: adapter,
+        stopping: false,
+        cancel() {
+          signal?.removeEventListener("abort", abort)
+          controller.abort()
+        },
+      }
+      session.current = current
+      try {
+        await adapter.start({ signal: controller.signal })
+      } catch (error) {
+        current.cancel()
+        if (session.current === current) session.current = null
+        throw error
+      }
+    },
+    stop: async () => {
+      if (!adapter || activeAdapter.current !== adapter) return
+      // A normal stop can flush a final. Keep the signal live until disposal.
+      if (session.current?.owner === adapter) session.current.stopping = true
+      await adapter.stop()
+    },
+  }), [adapter])
 
   React.useEffect(() => {
     if (!adapter) return undefined
-
-    return adapter.subscribe((input) => {
+    activeAdapter.current = adapter
+    let subscribed = true
+    const unsubscribe = adapter.subscribe(input => {
+      if (!subscribed) return
       optionsRef.current.onInput?.(input)
       const shouldSubmit = input.kind === "final" && optionsRef.current.submitFinal !== false
-      const work = shouldSubmit ? interaction.submitVoice(input) : interaction.resolveVoice(input)
+      const api = interactionRef.current
+      const work = shouldSubmit ? api.submitVoice(input) : api.resolveVoice(input)
       void work
-        .then((turn) => {
-          if (mountedRef.current) optionsRef.current.onTurn?.(turn)
+        .then(turn => {
+          if (subscribed) optionsRef.current.onTurn?.(turn)
         })
-        .catch((error) => {
-          if (mountedRef.current) optionsRef.current.onError?.(error)
+        .catch(error => {
+          if (subscribed) optionsRef.current.onError?.(error)
         })
     })
-  }, [adapter, interaction])
+    return () => {
+      subscribed = false
+      activeAdapter.current = undefined
+      unsubscribe()
+      release()
+    }
+  }, [adapter, release])
 
   React.useEffect(() => {
     if (!adapter || !options.autoStart) return undefined
-
-    const controller = new AbortController()
-    void Promise.resolve(adapter.start({ signal: controller.signal })).catch((error) =>
-      mountedRef.current ? optionsRef.current.onError?.(error) : undefined
-    )
+    let active = true
+    void controls.start().catch(error => {
+      if (active) optionsRef.current.onError?.(error)
+    })
     return () => {
-      controller.abort()
-      void Promise.resolve(adapter.stop()).catch((error) => {
-        if (mountedRef.current) optionsRef.current.onError?.(error)
-      })
+      active = false
+      release()
     }
-  }, [adapter, options.autoStart])
+  }, [adapter, options.autoStart, controls, release])
 
-  return React.useMemo(
-    () => ({
-      start: async (startOptions?: { signal?: AbortSignal }) => {
-        if (!adapter) return
-        await adapter.start(startOptions)
-      },
-      stop: async () => {
-        if (!adapter) return
-        await adapter.stop()
-      },
-    }),
-    [adapter]
-  )
+  return controls
 }

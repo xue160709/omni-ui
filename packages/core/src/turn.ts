@@ -59,6 +59,10 @@ export type SemanticIntentHypothesis = {
   targetReference: TargetReference
   slots: Record<string, unknown>
   missingSlots?: string[]
+  /** A resolver asked the user to disambiguate. GUI evidence must not answer for them. */
+  requiresClarification?: boolean
+  /** Recognition confidence for the specific transcript that produced this hypothesis. */
+  asrConfidence?: number
   confidence: number
   reason?: string
   modelTargetIdHint?: string
@@ -107,6 +111,7 @@ export type RankedInteractionCandidate = {
 }
 
 export type InteractionDecision = {
+  clarifiedBy?: "voice" | "text"
   candidateId: string
   hypothesisId: string
   targetId: string
@@ -265,7 +270,7 @@ const allowedTransitions: Record<InteractionTurnStatus, readonly InteractionTurn
   awaiting_confirmation: ["ready", "cancelled", "superseded", "expired"],
   ready: ["awaiting_confirmation", "validating", "superseded", "cancelled"],
   validating: ["awaiting_confirmation", "executing", "rejected", "failed", "cancelled"],
-  executing: ["verifying", "committed", "pending", "noop", "failed", "cancelled"],
+  executing: ["verifying", "committed", "pending", "noop", "rejected", "failed", "cancelled"],
   verifying: ["committed", "unverified", "pending", "noop", "failed", "cancelled"],
   committed: [],
   unverified: [],

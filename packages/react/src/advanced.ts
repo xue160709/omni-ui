@@ -1,3 +1,4 @@
+export * from "./continuous"
 export * from "@xue160709/omni-ui-core/advanced"
 export * from "./assistant"
 export * from "./assistant-conversation"

@@ -22,12 +22,16 @@ Core React integration:
 - `useInteractionNavigationHistory`
 - `useInteractionAssistant`
 - `useAssistantConversation`
+- `useContinuousInteraction` for opt-in task continuity, interruption and reversible field changes
+- `OperationLedger`, `TaskSession`, `taskControl`
 - `useVoiceAdapter`
 - `useSubmitUtterance`
 - `useInteractionApi`
 - `useInteractionHint`
 - `useInteractionSnapshot`
 - `useLastResolution`
+
+The built-in `CommandInput` skips IME composition and repeat keys. A custom `onSubmit` takes full responsibility for submission, including when the handler returns synchronously. Completing a previous request leaves a newer draft intact. The input is excluded from the application's interaction snapshot by default. Set `data-mm-ignore="false"` if the input itself needs to be a command target.
 
 Configuration and action helpers re-exported from core:
 
@@ -63,6 +67,7 @@ Common public types include action, resolver, assistant policy, manifest, object
 
 Core is public for non-React adapters, server resolvers, and policy tooling. The root entry exports:
 
+- Continuous interaction uses `OperationLedger`, `TaskSession` and `taskControl`. See the [integration guide](../guides/continuous-interaction.zh-CN.md).
 - Action helpers: `defineAction`, `actionMatchesObject`
 - Config helpers: `defineMultimodalConfig`, `createConfiguredRuleResolver`
 - Assistant helpers: `createAssistantSnapshotContext`, `createInteractionAssistantSystemPrompt`, `parseInteractionAssistantModelReply`, `shouldSubmitResolvedInteraction`, `validateResolvedInteractionPolicy`, `createLocalInteractionReply`

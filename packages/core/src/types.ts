@@ -198,6 +198,8 @@ export type ActionAttachTarget = {
 }
 
 export type ActionContext = {
+  /** Stable idempotency key for a tracked business request. */
+  requestId?: string
   actionId: string
   target: InteractionObject
   snapshot: InteractionSnapshot
@@ -325,6 +327,7 @@ export type ResolvedInteraction = {
   intent?: string
   targetId?: string
   targetCandidates?: Array<{ id: string; confidence: number; reason?: string }>
+  asrConfidence?: number
   actionId?: string
   primitiveAction?: PrimitiveAction
   params?: Record<string, unknown>

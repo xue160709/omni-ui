@@ -15,6 +15,7 @@
     "build:all": "npm run build && npm run build:registry",
     "build": "npm run build:runtime && npm --workspace apps/demo-todo run build",
     "dev": "npm --workspace apps/demo-todo run dev",
+    "dev:local": "node apps/demo-todo/scripts/local-demo.mjs",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run build:runtime && npm run typecheck --workspaces --if-present",
     "registry:build": "npm run build:registry",

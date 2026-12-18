@@ -48,16 +48,9 @@ export async function resolvePartialVoicePreview(
 }
 
 export function createPartialVoicePreviewTurn(
-  createdTurn: InteractionTurn,
-  resolution: ResolvedInteraction,
-  previousTurn?: InteractionTurn
+  listening: InteractionTurn,
+  resolution: ResolvedInteraction
 ): InteractionTurn {
-  const listening = transitionTurn(createdTurn, {
-    type: "voice.partial",
-    status: "listening",
-    at: createdTurn.updatedAt,
-  })
-
   return {
     ...listening,
     candidates: previewCandidatesFromResolution(resolution),
@@ -70,12 +63,7 @@ export function createPartialVoicePreviewTurn(
             code: resolution.status,
             message: resolution.reason ?? "Partial voice preview did not resolve.",
           },
-    revision: (previousTurn?.revision ?? 0) + 1,
-    inputRevision: (previousTurn?.inputRevision ?? 0) + 1,
-    transcriptRevisions: [
-      ...(previousTurn?.transcriptRevisions ?? []),
-      createdTurn.input,
-    ].slice(-10) as VoiceInput[],
+    revision: listening.revision + 1,
   }
 }
 
@@ -83,7 +71,7 @@ export function createPartialVoiceListeningTurn(
   createdTurn: InteractionTurn,
   previousTurn?: InteractionTurn
 ): InteractionTurn {
-  const listening = transitionTurn(createdTurn, {
+  const listening = transitionTurn({ ...createdTurn, phaseHistory: previousTurn?.phaseHistory ?? createdTurn.phaseHistory }, {
     type: "voice.partial",
     status: "listening",
     at: createdTurn.updatedAt,
@@ -125,25 +113,6 @@ export function previewCandidatesFromResolution(
     score: candidate.score,
     evidence: [],
   }))
-}
-
-export function decisionFromResolution(resolution: ResolvedInteraction): InteractionTurn["decision"] {
-  if (resolution.status !== "resolved" || !resolution.targetId) return undefined
-  if (!resolution.actionId && !resolution.primitiveAction) return undefined
-
-  return {
-    candidateId: `candidate_${resolution.provenance?.turnId ?? "legacy"}_${resolution.targetId}`,
-    hypothesisId: resolution.resolverId ?? "legacy",
-    targetId: resolution.targetId,
-    actionId: resolution.actionId,
-    primitiveAction: resolution.primitiveAction,
-    params: resolution.params ?? {},
-    score: resolution.confidence,
-    confidenceMargin: resolution.confidence,
-    evidence: [],
-    contextEpoch: resolution.provenance?.anchor.contextEpoch ?? 0,
-    decidedAt: resolution.provenance?.resolvedAt ?? Date.now(),
-  }
 }
 
 export function getPartialVoiceTurnId(

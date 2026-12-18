@@ -73,7 +73,9 @@ function fullExtractDomNodes(root: HTMLElement): ExtractedDomNode[] {
 }
 
 function fullCandidateElements(root: HTMLElement): HTMLElement[] {
-  return collectCandidateElements(root).filter((element) => isElementVisible(element))
+  // A scan is synchronous. Never reuse style data in later snapshots or dispatch checks.
+  const styles = new Map<HTMLElement, CSSStyleDeclaration>()
+  return collectCandidateElements(root).filter(element => checkVisibility(element, styles))
 }
 
 function applyDirtyDomRoots(
@@ -105,7 +107,8 @@ function collectCandidateElements(root: HTMLElement): HTMLElement[] {
 }
 
 function isDomExtractionCandidate(element: HTMLElement): boolean {
-  return !element.closest("[data-mm-ignore='true']") && !element.dataset.mmNodeId
+  return !element.closest("[data-mm-ignore='true']") &&
+    !element.dataset.mmNodeId && !element.hasAttribute("data-mm-group-root")
 }
 
 function replaceCacheElements(
@@ -131,6 +134,7 @@ function materializeCachedDomNodes(
   return Array.from(cache.elements)
     .filter((element) => root.contains(element))
     .filter(isDomExtractionCandidate)
+    .sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
     .map(extractDomElement)
 }
 
@@ -291,7 +295,7 @@ export function applyPrimitiveAction(
   params?: Record<string, unknown>
 ): ActionExecutionResult {
   const normalizedAction = normalizePrimitiveAction(action)
-  if (isDisabled(element) || element.hasAttribute("inert") || element.closest("[inert]")) {
+  if (isDisabled(element)) {
     return { status: "rejected", reason: "Primitive target is disabled or inert.", code: "target_disabled" }
   }
   if (!isElementVisible(element)) {
@@ -304,7 +308,14 @@ export function applyPrimitiveAction(
     return before === element ? { status: "noop", reason: "Element already focused." } : { status: "changed" }
   }
 
+  if (["setText", "appendText", "clear", "setValue", "increase", "decrease"].includes(normalizedAction) &&
+      (element.getAttribute("aria-readonly") === "true" ||
+        ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && element.readOnly))) {
+    return { status: "rejected", reason: "Primitive target is read-only.", code: "target_readonly" }
+  }
+
   if (normalizedAction === "setText" && "value" in element) {
+    if (params?.value == null) return { status: "rejected", reason: "Missing text value.", code: "invalid_params" }
     const target = element as HTMLInputElement | HTMLTextAreaElement
     const nextValue = String(params?.value ?? "")
     if (target.value === nextValue) return { status: "noop", reason: "Text already has the requested value." }
@@ -337,30 +348,37 @@ export function applyPrimitiveAction(
       : { status: "rejected", reason: "Text value did not clear.", code: "value_not_applied" }
   }
 
-  if (element instanceof HTMLSelectElement && normalizedAction === "selectByLabel") {
-    const label = String(params?.label ?? params?.value ?? "")
-    const option = Array.from(element.options).find(
-      (item) => item.label === label || item.textContent?.trim() === label || item.value === label
+  if (element instanceof HTMLSelectElement &&
+      (normalizedAction === "selectByLabel" || normalizedAction === "selectByIndex")) {
+    const options = Array.from(element.options).filter(item =>
+      !item.closest("[hidden], [aria-hidden='true']") && item.style.display !== "none"
     )
-    if (option) {
-      if (element.value === option.value) return { status: "noop", reason: "Option is already selected." }
-      element.value = option.value
-      element.dispatchEvent(new Event("change", { bubbles: true }))
-      return { status: "changed", data: { value: option.value } }
+    let option: HTMLOptionElement | undefined
+    if (normalizedAction === "selectByIndex") {
+      const input = params?.index
+      const index = typeof input === "string" && /^\d+$/.test(input) ? Number(input) : input
+      if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 1) {
+        return { status: "rejected", reason: "Expected a positive option index.", code: "invalid_params" }
+      }
+      option = options[index - 1]
+    } else {
+      const label = String(params?.label ?? params?.value ?? "").trim()
+      const matches = options.filter(item => label &&
+        (item.label.trim() === label || item.textContent?.trim() === label || item.value === label)
+      )
+      if (matches.length > 1) {
+        return { status: "rejected", reason: "Multiple options match.", code: "ambiguous" }
+      }
+      option = matches[0]
     }
-    return { status: "rejected", reason: `No option matches "${label}".`, code: "option_not_found" }
-  }
-
-  if (element instanceof HTMLSelectElement && normalizedAction === "selectByIndex") {
-    const index = Number(params?.index ?? 1) - 1
-    const option = element.options.item(index)
-    if (option) {
-      if (element.value === option.value) return { status: "noop", reason: "Option is already selected." }
-      element.value = option.value
-      element.dispatchEvent(new Event("change", { bubbles: true }))
-      return { status: "changed", data: { value: option.value } }
+    if (!option) return { status: "rejected", reason: "No matching option.", code: "option_not_found" }
+    if (isDisabled(option) || option.closest("optgroup[disabled]")) {
+      return { status: "rejected", reason: "Option is disabled.", code: "target_disabled" }
     }
-    return { status: "rejected", reason: `No option exists at index ${index + 1}.`, code: "option_not_found" }
+    if (option.selected) return { status: "noop", reason: "Option is already selected." }
+    option.selected = true
+    element.dispatchEvent(new Event("change", { bubbles: true }))
+    return { status: "changed", data: { value: option.value } }
   }
 
   if (normalizedAction === "setValue" && isSliderLike(element)) {
@@ -444,8 +462,15 @@ function readCheckedState(element: HTMLElement): boolean | undefined {
 // 中文：可见性判断覆盖 hidden/aria-hidden、关闭 details、透明、零尺寸和视口外元素，避免快照暴露不可操作目标。
 // English: Visibility checks cover hidden/aria-hidden, closed details, transparency, zero-size boxes, and off-viewport targets.
 export function isElementVisible(element: HTMLElement): boolean {
+  return checkVisibility(element)
+}
+
+function checkVisibility(
+  element: HTMLElement,
+  styles?: Map<HTMLElement, CSSStyleDeclaration>
+): boolean {
   if (element.hidden || element.getAttribute("aria-hidden") === "true") return false
-  if (element.closest("[hidden], [aria-hidden='true']")) return false
+  if (element.closest("[hidden], [aria-hidden='true'], [data-mm-ignore='true']")) return false
 
   const closedDetails = element.closest("details:not([open])")
   if (closedDetails) {
@@ -456,7 +481,11 @@ export function isElementVisible(element: HTMLElement): boolean {
   const view = element.ownerDocument.defaultView
   if (view) {
     for (let current: HTMLElement | null = element; current; current = current.parentElement) {
-      const style = view.getComputedStyle(current)
+      let style = styles?.get(current)
+      if (!style) {
+        style = view.getComputedStyle(current)
+        styles?.set(current, style)
+      }
       const opacity = style.opacity.trim()
       if (
         style.display === "none" ||
@@ -491,11 +520,8 @@ function getAliases(element: HTMLElement): string[] | undefined {
   return aliases ? aliases.split("|").filter(Boolean) : undefined
 }
 
-function isDisabled(element: HTMLElement): boolean {
-  return Boolean(
-    element.getAttribute("aria-disabled") === "true" ||
-      (element as HTMLButtonElement | HTMLInputElement).disabled
-  )
+export function isDisabled(element: HTMLElement): boolean {
+  return element.matches(":disabled") || Boolean(element.closest("[inert], [aria-disabled='true']"))
 }
 
 function isSensitiveElement(element: HTMLElement): boolean {
@@ -608,11 +634,10 @@ function writeSliderValue(element: HTMLElement, value: number): void {
 }
 
 function findAssociatedLabel(element: HTMLInputElement | HTMLTextAreaElement): string | undefined {
-  if (element.id) {
-    const label = element.ownerDocument.querySelector<HTMLLabelElement>(`label[for="${element.id}"]`)
-    if (label?.textContent?.trim()) return label.textContent.trim()
-  }
-
-  const wrappingLabel = element.closest("label")
+  // Native associations handle quoted IDs, duplicate IDs and wrapping labels.
+  const labels = Array.from(element.labels ?? [])
+  const explicit = element.id && labels.find(label => label.htmlFor === element.id)
+  if (explicit && explicit.textContent?.trim()) return explicit.textContent.trim()
+  const wrappingLabel = labels.find(label => label.contains(element))
   return wrappingLabel?.textContent?.replace(/\s+/g, " ").trim() || undefined
 }

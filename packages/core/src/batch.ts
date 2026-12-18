@@ -1,5 +1,5 @@
-import { createDecisionBinding, stableStringify, type CommandEnvelope, type DecisionBinding, type DispatchResult } from "./command"
-import { dispatchCommand, validateCommand, type DispatchCommandOptions } from "./dispatcher"
+import { createDecisionBinding, deepFreeze, stableStringify, type CommandEnvelope, type DecisionBinding, type DispatchResult } from "./command"
+import { dispatchCommand, validateBeforeExecution, validateCommand, type DispatchCommandOptions } from "./dispatcher"
 
 export type BatchMode = "atomic" | "best_effort"
 
@@ -33,13 +33,15 @@ export function buildBatchCommandEnvelope(input: {
   commands: CommandEnvelope[]
 }): BatchCommandEnvelope {
   const canonical = stableStringify({
+    batchId: input.batchId,
     turnId: input.turnId,
     mode: input.mode,
-    commands: input.commands.map((command) => command.decisionBinding.canonical),
+    commands: input.commands.map(command => [command.commandId, command.decisionBinding.canonical]),
   })
 
-  return {
+  return deepFreeze({
     ...input,
+    commands: [...input.commands],
     binding: {
       canonical,
       fingerprint: createDecisionBinding({
@@ -55,7 +57,7 @@ export function buildBatchCommandEnvelope(input: {
         },
       }).fingerprint,
     },
-  }
+  })
 }
 
 export async function dispatchBatchCommands(
@@ -64,6 +66,22 @@ export async function dispatchBatchCommands(
   options: DispatchCommandOptions & { transaction?: ActionTransactionAdapter } = {}
 ): Promise<BatchDispatchResult> {
   const preflight: DispatchResult[] = []
+  const expected = buildBatchCommandEnvelope({
+    batchId: batch.batchId, turnId: batch.turnId, mode: batch.mode, commands: batch.commands,
+  })
+  if (!batch.commands.length || (batch.mode !== "atomic" && batch.mode !== "best_effort") ||
+      expected.binding.canonical !== batch.binding?.canonical ||
+      expected.binding.fingerprint !== batch.binding?.fingerprint ||
+      new Set(batch.commands.map(item => item.commandId)).size !== batch.commands.length) {
+    return {
+      ok: false, status: "rejected", batchId: batch.batchId, turnId: batch.turnId,
+      items: batch.commands.map(command => ({
+        ok: false, status: "rejected", commandId: command.commandId, turnId: command.turnId,
+        error: { code: "invalid_binding", message: "Batch contents do not match the original decision." },
+      })),
+    }
+  }
+  batch = expected
 
   for (const command of batch.commands) {
     const validation = await validateCommand(snapshot, command, options)
@@ -82,6 +100,34 @@ export async function dispatchBatchCommands(
           message: validation.reason,
         },
       })
+    }
+  }
+
+  if (!preflight.length) {
+    for (const command of batch.commands) {
+      if (options.signal?.aborted) {
+        preflight.push({
+          ok: false, status: "cancelled", commandId: command.commandId, turnId: command.turnId,
+          error: { code: "dispatch_cancelled", message: "Batch cancelled during preflight." },
+        })
+        continue
+      }
+      const entity = snapshot.visibleObjects.find(o => o.id === command.targetId)?.entity
+      const resource = entity ? JSON.stringify([entity.type, entity.id]) : command.targetId
+      if (command.kind === "domain" && options.operations?.locked(resource)) {
+        preflight.push({
+          ok: false, status: "rejected", commandId: command.commandId, turnId: command.turnId,
+          error: { code: "conflict_locked", message: "A previous request on this entity is still unresolved." },
+        })
+        continue
+      }
+      const validation = validateBeforeExecution(snapshot, command, options)
+      if (!validation.ok) {
+        preflight.push({
+          ok: false, status: "rejected", commandId: command.commandId, turnId: command.turnId,
+          validation, error: { code: validation.code ?? "rejected", message: validation.reason },
+        })
+      }
     }
   }
 
@@ -118,6 +164,7 @@ export async function dispatchBatchCommands(
       }
     }
 
+    if (options.signal?.aborted) return { ok: false, status: "rejected", batchId: batch.batchId, turnId: batch.turnId, items: [] }
     return options.transaction.executeAtomic(batch.commands)
   }
 

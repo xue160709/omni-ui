@@ -12,6 +12,8 @@ export type WebSpeechAdapterOptions = {
   maxAutoRestarts?: number
   restartDelayMs?: number
   onError?: (error: OmniError) => void
+  /** Called when recognition ends without scheduling another automatic restart. */
+  onEnd?: () => void
 }
 
 export type WebSpeechAdapter = VoiceAdapter & {
@@ -28,6 +30,8 @@ type SpeechRecognitionLike = {
   start: () => void
   stop: () => void
   abort?: () => void
+  onspeechstart?: () => void
+  onspeechend?: () => void
   onresult: ((event: SpeechRecognitionEventLike) => void) | null
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null
   onend: (() => void) | null
@@ -69,7 +73,6 @@ export function createWebSpeechAdapter(
   let restartTimer: number | undefined
   let abortCleanup: (() => void) | undefined
   let sessionId = ""
-  let startedAt = 0
 
   const getWindow = () => resolveSpeechWindow(options.window)
   const getRecognition = () => getSpeechRecognitionConstructor(getWindow())
@@ -95,22 +98,61 @@ export function createWebSpeechAdapter(
     current.continuous = options.continuous ?? false
     current.interimResults = options.interimResults ?? true
     current.maxAlternatives = Math.max(1, options.maxAlternatives ?? 3)
-    current.onresult = (event) => emitResults(event, sessionId, startedAt, listeners)
-    current.onerror = (event) => {
-      const error = createVoiceError(event.error ?? "recognition-failed", event.message)
-      emitError(error)
-      if (!error.retryable) {
-        started = false
+    const session = sessionId
+    let nextFinalIndex = 0
+    let speechStart: number | undefined
+    let speechEnd: number | undefined
+    let retryableError = false
+    current.onspeechstart = () => {
+      speechStart = Date.now()
+      speechEnd = undefined
+    }
+    current.onspeechend = () => {
+      if (speechStart !== undefined) speechEnd = Date.now()
+    }
+    current.onresult = (event) => {
+      // Results are cumulative. Finals form an immutable prefix, interims can be revised.
+      const receivedAt = Date.now()
+      const start = Math.max(nextFinalIndex, event.resultIndex ?? 0)
+      for (let index = start; index < event.results.length; index += 1) {
+        if (recognition !== current) return
+        const result = event.results[index]
+        if (!result) continue
+        const final = result.isFinal !== false
+        if (stopRequested && !final) continue
+        speechStart ??= receivedAt
+        const timing = { startedAt: speechStart, endedAt: final ? speechEnd ?? receivedAt : undefined, receivedAt }
+        if (final) {
+          nextFinalIndex = index + 1
+          speechStart = undefined
+          speechEnd = undefined
+        }
+        const input = voiceInputFromResult(result, session, timing)
+        if (input) listeners.forEach(listener => listener(input))
       }
     }
+    current.onerror = (event) => {
+      if (recognition !== current || stopRequested) return
+      const error = createVoiceError(event.error ?? "recognition-failed", event.message)
+      retryableError = error.retryable === true
+      if (!retryableError) started = false
+      emitError(error)
+    }
     current.onend = () => {
+      if (recognition !== current) return
       recognition = undefined
-      if (stopRequested || !started || !shouldAutoRestart(options, restartAttempts)) {
+      const restart = options.autoRestart ?? (current.continuous || retryableError)
+      if (stopRequested || !started || !restart || restartAttempts >= (options.maxAutoRestarts ?? 2)) {
         started = false
+        abortCleanup?.()
+        abortCleanup = undefined
+        options.onEnd?.()
         return
       }
       restartAttempts += 1
       restartTimer = getWindow()?.setTimeout(() => {
+        restartTimer = undefined
+        if (stopRequested || !started) return
         try {
           startRecognition()
         } catch (error) {
@@ -124,7 +166,15 @@ export function createWebSpeechAdapter(
       }, options.restartDelayMs ?? 250)
     }
     recognition = current
-    current.start()
+    try {
+      current.start()
+    } catch (error) {
+      recognition = undefined
+      started = false
+      abortCleanup?.()
+      abortCleanup = undefined
+      throw error
+    }
   }
 
   return {
@@ -133,25 +183,22 @@ export function createWebSpeechAdapter(
       if (startOptions.signal?.aborted) {
         throw createVoiceError("aborted", "Voice recognition start was aborted.")
       }
+      cancel()
       stopRequested = false
       started = true
       restartAttempts = 0
       sessionId = resolveSessionId(options.sessionId)
-      startedAt = Date.now()
-      abortCleanup?.()
       if (startOptions.signal) {
         const signal = startOptions.signal
-        const abort = () => {
-          void stop()
-        }
-        signal.addEventListener("abort", abort, { once: true })
-        abortCleanup = () => signal.removeEventListener("abort", abort)
-      } else {
-        abortCleanup = undefined
+        signal.addEventListener("abort", cancel, { once: true })
+        abortCleanup = () => signal.removeEventListener("abort", cancel)
       }
-      recognition?.abort?.()
-      clearRestartTimer()
-      startRecognition()
+      try {
+        startRecognition()
+      } catch (error) {
+        cancel()
+        throw error
+      }
     },
     stop,
     subscribe: (listener) => {
@@ -160,7 +207,7 @@ export function createWebSpeechAdapter(
     },
   }
 
-  function stop() {
+  function cancel() {
     stopRequested = true
     started = false
     clearRestartTimer()
@@ -168,41 +215,42 @@ export function createWebSpeechAdapter(
     abortCleanup = undefined
     const current = recognition
     recognition = undefined
-    current?.stop()
+    if (current?.abort) current.abort()
+    else current?.stop()
+  }
+
+  function stop() {
+    if (stopRequested) return
+    stopRequested = true
+    started = false
+    clearRestartTimer()
+    // A normal stop may still deliver a final. A signal abort invalidates it immediately.
+    recognition?.stop()
+    if (!recognition) {
+      abortCleanup?.()
+      abortCleanup = undefined
+    }
   }
 }
 
-function emitResults(
-  event: SpeechRecognitionEventLike,
+function voiceInputFromResult(
+  result: SpeechRecognitionResultLike,
   sessionId: string,
-  startedAt: number,
-  listeners: Set<(input: VoiceInput) => void>
-): void {
-  const receivedAt = Date.now()
-  const start = event.resultIndex ?? 0
-  for (let index = start; index < event.results.length; index += 1) {
-    const result = event.results[index]
-    const primary = result[0]
-    const text = primary?.transcript?.trim()
-    if (!text) continue
-    listeners.forEach((listener) =>
-      listener({
-        kind: result.isFinal === false ? "partial" : "final",
-        text,
-        confidence: normalizeConfidence(primary.confidence),
-        nBest: Array.from({ length: result.length }, (_, alternativeIndex) => result[alternativeIndex])
-          .map((alternative) => ({
-            text: alternative.transcript.trim(),
-            confidence: normalizeConfidence(alternative.confidence),
-          }))
-          .filter((alternative) => alternative.text),
-        locale: undefined,
-        sessionId,
-        startedAt,
-        endedAt: result.isFinal === false ? undefined : receivedAt,
-        receivedAt,
-      })
-    )
+  timing: Pick<VoiceInput, "startedAt" | "endedAt" | "receivedAt">
+): VoiceInput | undefined {
+  const primary = result[0]
+  const text = primary?.transcript?.trim()
+  if (!text) return undefined
+  return {
+    kind: result.isFinal === false ? "partial" : "final",
+    text,
+    confidence: normalizeConfidence(primary.confidence),
+    nBest: Array.from(result, alternative => ({
+      text: alternative.transcript.trim(),
+      confidence: normalizeConfidence(alternative.confidence),
+    })).filter(alternative => alternative.text),
+    sessionId,
+    ...timing,
   }
 }
 
@@ -224,15 +272,9 @@ function resolveSessionId(input: WebSpeechAdapterOptions["sessionId"]): string {
   return `web-speech-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-function shouldAutoRestart(options: WebSpeechAdapterOptions, attempts: number): boolean {
-  if (options.autoRestart === false) return false
-  return attempts < (options.maxAutoRestarts ?? 2)
-}
-
 function normalizeConfidence(value: number | undefined): number | undefined {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.max(0, Math.min(1, value))
-    : undefined
+  if (value === undefined) return undefined
+  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0
 }
 
 function createVoiceError(error: string, message?: string): OmniError {

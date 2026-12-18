@@ -1,4 +1,14 @@
-import type { CommandEnvelope, DispatchResult, InteractionSubmitResult } from "@xue160709/omni-ui-core/advanced"
+import {
+  parseInteractionAssistantModelReply,
+  pruneUnifiedFocus,
+  type InteractionSnapshot,
+  type ResolvedInteraction,
+  redactInteractionState,
+  stableStringify,
+  type CommandEnvelope,
+  type DispatchResult,
+  type InteractionSubmitResult,
+} from "@xue160709/omni-ui-core/advanced"
 import * as React from "react"
 import {
   useInteractionAssistant,
@@ -42,7 +52,13 @@ export type PendingAssistantModelAction = {
 export type UseAssistantConversationOptions = {
   assistantOptions?: UseInteractionAssistantOptions
   assistant?: InteractionAssistantApi
-  callModel?: (messages: AssistantChatMessage[]) => Promise<string>
+  callModel?: (messages: AssistantChatMessage[], signal: AbortSignal) => Promise<string>
+  /** Return undefined to delegate to the existing local/model pipeline. */
+  handleInput?: (text: string) => Promise<string | undefined>
+  /** Opt in only for requests whose target is independent of expired focus evidence. */
+  focusIndependent?: (text: string, proposal: ResolvedInteraction, snapshot: InteractionSnapshot) => boolean
+  onInterrupt?: () => void
+  onDispatch?: (result: DispatchResult) => void
   initialDraft?: string
   initialMessages?: AssistantConversationMessageInput[]
   onMessagesChange?: (messages: AssistantConversationMessage[]) => void
@@ -64,6 +80,7 @@ export type AssistantConversationApi = {
   draft: string
   setDraft: React.Dispatch<React.SetStateAction<string>>
   pendingModelAction: PendingAssistantModelAction | null
+  interrupt: () => void
   submitMessage: (message?: string) => Promise<void>
   confirmPendingModelAction: (message?: string) => Promise<void>
   cancelPendingModelAction: (message?: string) => void
@@ -71,7 +88,7 @@ export type AssistantConversationApi = {
   formatPendingAction: (action: PendingAssistantModelAction) => string
 }
 
-const defaultConfirmationTexts = /^(确认|确定|好的|好|执行|继续|是的|yes|ok)$/i
+const defaultConfirmationTexts = /^(确认|确定|好的|好|执行|是的|yes|ok)$/i
 const defaultCancelTexts = /^(取消|算了|不用|不要|否|no)$/i
 const defaultEmptyModelMessage = "The assistant did not return a message."
 
@@ -101,6 +118,27 @@ export function useAssistantConversation(
     (options.initialMessages ?? []).map(createMessage)
   )
   const messagesRef = React.useRef(messages)
+  const mounted = React.useRef(true)
+  const submitting = React.useRef<AbortController | undefined>(undefined)
+  const confirming = React.useRef<string | undefined>(undefined)
+  const interrupt = React.useCallback(() => {
+    confirming.current = undefined
+    const request = submitting.current
+    submitting.current = undefined
+    request?.abort()
+    optionsRef.current.onInterrupt?.()
+    const active = interaction.getActiveTurn()
+    if (active && (request || active.id === pendingModelAction?.turnId)) interaction.cancelTurn(active.id, "interrupted")
+    setPendingModelAction(null)
+    setStatus("ready")
+    setMessages(current => current.filter(m => m.state !== "sending").concat(
+      createMessage({ role: "assistant", content: "已停止后续步骤，已提交的操作需核实结果。" })
+    ))
+  }, [interaction, pendingModelAction, createMessage])
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; submitting.current?.abort(); submitting.current = undefined }
+  }, [])
 
   React.useEffect(() => {
     messagesRef.current = messages
@@ -142,7 +180,7 @@ export function useAssistantConversation(
 
   const confirmPendingModelAction = React.useCallback(
     async (message = "确认执行") => {
-      if (!pendingModelAction || status === "sending") return
+      if (!pendingModelAction || status === "sending" || confirming.current) return
 
       const pending = pendingModelAction
 
@@ -160,13 +198,17 @@ export function useAssistantConversation(
             state: "error",
           }),
         ])
-        setDraft("")
+        setDraft(current => current.trim() === message.trim() ? "" : current)
         setStatus("error")
         return
       }
 
+      confirming.current = pending.turnId
+      setStatus("sending")
       try {
         const dispatch = await interaction.confirmTurn(pending.turnId)
+        if (!mounted.current || confirming.current !== pending.turnId) return
+        optionsRef.current.onDispatch?.(dispatch)
         const nextState = dispatch.ok ? "ready" : "error"
         const replyContent = formatDispatchConfirmationReply(
           dispatch,
@@ -184,9 +226,10 @@ export function useAssistantConversation(
             state: nextState,
           }),
         ])
-        setDraft("")
+        setDraft(current => current.trim() === message.trim() ? "" : current)
         setStatus(nextState)
       } catch (error) {
+        if (!mounted.current || confirming.current !== pending.turnId) return
         setPendingModelAction(null)
         setMessages((current) => [
           ...current,
@@ -197,8 +240,10 @@ export function useAssistantConversation(
             state: "error",
           }),
         ])
-        setDraft("")
+        setDraft(current => current.trim() === message.trim() ? "" : current)
         setStatus("error")
+      } finally {
+        if (confirming.current === pending.turnId) confirming.current = undefined
       }
     },
     [createMessage, interaction, pendingModelAction, status]
@@ -207,6 +252,7 @@ export function useAssistantConversation(
   const cancelPendingModelAction = React.useCallback(
     (message = "取消") => {
       if (!pendingModelAction) return
+      if (confirming.current) { interrupt(); return }
 
       setPendingModelAction(null)
       interaction.cancelTurn(pendingModelAction.turnId, "assistant conversation canceled")
@@ -219,14 +265,14 @@ export function useAssistantConversation(
           state: "ready",
         }),
       ])
-      setDraft("")
+      setDraft(current => current.trim() === message.trim() ? "" : current)
       setStatus("ready")
     },
-    [createMessage, interaction, pendingModelAction]
+    [createMessage, interaction, pendingModelAction, interrupt]
   )
 
-  const submitMessage = React.useCallback(
-    async (message = draft) => {
+  const processMessage = React.useCallback(
+    async (signal: AbortSignal, message = draft, preserveDraft = false) => {
       const trimmed = message.trim()
       if (!trimmed || status === "sending") return
 
@@ -234,16 +280,19 @@ export function useAssistantConversation(
       const cancelTexts = optionsRef.current.cancelTexts ?? defaultCancelTexts
 
       if (pendingModelAction && cancelTexts.test(trimmed)) {
+        if (!preserveDraft) setDraft("")
         cancelPendingModelAction(trimmed)
         return
       }
 
       if (pendingModelAction && confirmationTexts.test(trimmed)) {
+        if (!preserveDraft) setDraft("")
         await confirmPendingModelAction(trimmed)
         return
       }
 
       if (pendingModelAction) {
+        interaction.cancelTurn(pendingModelAction.turnId, "superseded by a new message")
         setPendingModelAction(null)
       }
 
@@ -251,17 +300,33 @@ export function useAssistantConversation(
       const baseMessages = [...messagesRef.current, userMessage]
 
       setMessages(baseMessages)
-      setDraft("")
+      setStatus("sending")
+      if (!preserveDraft) setDraft("")
 
+      if (optionsRef.current.handleInput) {
+        const reply = await optionsRef.current.handleInput(trimmed)
+        if (!mounted.current || signal.aborted) return
+        if (reply !== undefined) {
+          if (reply) addMessage({ role: "assistant", content: reply })
+          setStatus("ready")
+          return
+        }
+      }
       const localInteraction = await assistant.trySubmitLocal(trimmed)
-
-      if (localInteraction.reply) {
-        const nextState = localInteraction.reply.state === "error" ? "error" : "ready"
+      if (!mounted.current || signal.aborted) return
+      if (localInteraction.result?.dispatch) optionsRef.current.onDispatch?.(localInteraction.result.dispatch)
+      const localPending = createPendingModelAction(
+        "", trimmed, localInteraction.result, optionsRef.current.pendingConfirmationTtlMs
+      )
+      if (localPending || localInteraction.reply) {
+        if (localPending) setPendingModelAction(localPending)
+        const nextState = !localPending && localInteraction.reply?.state === "error" ? "error" : "ready"
+        const reply = localPending ? formatPendingAction(localPending) : localInteraction.reply!.content
         setMessages((current) => [
           ...current,
           createMessage({
             role: "assistant",
-            content: localInteraction.reply!.content,
+            content: reply,
             state: nextState,
           }),
         ])
@@ -287,6 +352,7 @@ export function useAssistantConversation(
       }
 
       const pendingId = `assistant_${nextMessageId.current++}`
+      const requestSnapshot = interaction.getSnapshot()
       const apiMessages = assistant.createChatMessages(
         baseMessages
           .filter((item) => item.state !== "sending" && item.state !== "error")
@@ -305,8 +371,31 @@ export function useAssistantConversation(
       setStatus("sending")
 
       try {
-        const content = (await callModel(apiMessages)).trim()
+        const content = (await callModel(apiMessages, signal)).trim()
+        if (!mounted.current || signal.aborted) return
+        const current = interaction.getSnapshot()
+        // Loading indicators can bump stateVersion without changing a single interaction object.
+        const proposal = parseInteractionAssistantModelReply(content, trimmed)
+        const focusChanged = current.focusRevision !== requestSnapshot.focusRevision
+        // Expiry alone can advance a revision during inference. Never excuse actual focus events.
+        const expiryOnly = focusChanged && proposal.type === "interaction_action" &&
+          optionsRef.current.focusIndependent?.(trimmed, proposal.resolution, requestSnapshot) &&
+          stableStringify(pruneUnifiedFocus(requestSnapshot.unifiedFocus, requestSnapshot.visibleObjects)) ===
+            stableStringify(current.unifiedFocus)
+        if (proposal.type !== "message" &&
+            (current.contextEpoch !== requestSnapshot.contextEpoch ||
+             current.contextHash !== requestSnapshot.contextHash ||
+             (focusChanged && !expiryOnly) ||
+             current.actionSpecs !== requestSnapshot.actionSpecs ||
+             (current.stateVersion !== requestSnapshot.stateVersion &&
+              stableStringify(current.visibleObjects) !== stableStringify(requestSnapshot.visibleObjects)))) {
+          throw new Error("界面或操作目标已变化，请重新发起指令。")
+        }
         const modelInteraction = await assistant.trySubmitModelReply(content, trimmed)
+        if (!mounted.current || signal.aborted) return
+        for (const result of modelInteraction.results ?? [modelInteraction.result]) {
+          if (result?.dispatch) optionsRef.current.onDispatch?.(result.dispatch)
+        }
         const pendingAction = createPendingModelAction(
           content,
           trimmed,
@@ -336,6 +425,7 @@ export function useAssistantConversation(
         })
         setStatus(nextState)
       } catch (error) {
+        if (!mounted.current || signal.aborted) return
         replaceMessage(pendingId, {
           content: error instanceof Error ? error.message : "Request failed",
           state: "error",
@@ -350,15 +440,34 @@ export function useAssistantConversation(
       createMessage,
       draft,
       formatPendingAction,
+      interaction,
       pendingModelAction,
       replaceMessage,
       status,
     ]
   )
 
+  // A second submit can arrive before React commits the sending state.
+  const submitMessage = React.useCallback(async (message?: string) => {
+    if (!mounted.current || submitting.current || confirming.current) return
+    const request = new AbortController()
+    submitting.current = request
+    try {
+      await processMessage(request.signal, message, message !== undefined && message !== draft)
+    } catch (error) {
+      if (mounted.current && !request.signal.aborted) {
+        addMessage({ role: "assistant", state: "error", content: error instanceof Error ? error.message : "Request failed" })
+        setStatus("error")
+      }
+    } finally {
+      if (submitting.current === request) submitting.current = undefined
+    }
+  }, [processMessage, addMessage, draft])
+
   return React.useMemo(
     () => ({
       messages,
+      interrupt,
       status,
       draft,
       setDraft,
@@ -376,6 +485,7 @@ export function useAssistantConversation(
       draft,
       formatPendingAction,
       messages,
+      interrupt,
       pendingModelAction,
       status,
       submitMessage,
@@ -406,7 +516,8 @@ function createPendingModelAction(
       targetLabel: result.target?.label,
       parameterSummary: summarizeCommandParams(result.pendingCommand.params),
     },
-    expiresAt: Date.now() + ttlMs,
+    expiresAt: result.pendingCommand.createdAt + Math.min(ttlMs,
+      result.snapshot.actionSpecs[actionId]?.confirmation?.expiresInMs ?? 30_000),
     content,
     utterance,
     actionId,
@@ -415,7 +526,7 @@ function createPendingModelAction(
 }
 
 function summarizeCommandParams(params: Readonly<Record<string, unknown>>): string | undefined {
-  const entries = Object.entries(params).filter(([, value]) => value != null)
+  const entries = Object.entries(redactInteractionState(params) ?? {}).filter(([, value]) => value != null)
   if (!entries.length) return undefined
   return entries
     .slice(0, 3)

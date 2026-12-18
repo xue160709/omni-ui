@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync, statSync } from "node:fs"
+import { spawn } from "node:child_process"
 import react from "@vitejs/plugin-react"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import path from "node:path"
@@ -6,13 +8,25 @@ import { defineConfig, loadEnv, type Plugin } from "vite"
 const siliconFlowUrl = "https://api.siliconflow.cn/v1/chat/completions"
 const defaultModel = "MiniMaxAI/MiniMax-M2.5"
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, __dirname, "")
   const apiKey = env.SILICONFLOW_API_KEY || process.env.SILICONFLOW_API_KEY
+  const localPort = Number(env.OMNI_MLX_PORT)
+  const local = Number.isInteger(localPort) && localPort > 0 && localPort <= 65535
+  const speech = env.OMNI_SENSEVOICE_DIR
   const usePackageConsumerMode = process.env.OMNIUI_PACKAGE_CONSUMER === "1"
 
   return {
-    plugins: [react(), siliconFlowChatPlugin(() => apiKey)],
+    define: {
+      __OMNI_MODEL__: JSON.stringify(local ? env.OMNI_MODEL_LABEL || "MLX 本地模型" : apiKey ? defaultModel : ""),
+      __OMNI_SPEECH__: JSON.stringify(!!speech),
+      __OMNI_MLX__: JSON.stringify(local),
+      __OMNI_SAMPLES__: JSON.stringify(command === "serve" && speech && env.OMNI_SAMPLE_DIR ?
+        Object.fromEntries(readdirSync(env.OMNI_SAMPLE_DIR, { withFileTypes: true })
+          .filter(f => f.isFile() && f.name.endsWith(".wav") && statSync(path.join(env.OMNI_SAMPLE_DIR, f.name)).size <= 2_000_000).slice(0, 12)
+          .map(f => [f.name, readFileSync(path.join(env.OMNI_SAMPLE_DIR, f.name)).toString("base64")])) : {}),
+    },
+    plugins: [react(), siliconFlowChatPlugin(() => apiKey, local ? localPort : undefined, speech, env.OMNI_PYTHON || "python3")],
     resolve: usePackageConsumerMode
       ? undefined
       : {
@@ -40,26 +54,54 @@ export default defineConfig(({ mode }) => {
           ],
         },
     server: {
+      fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.omni-local/**"] },
       host: "127.0.0.1",
       port: 5173,
     },
   }
 })
 
-function siliconFlowChatPlugin(getApiKey: () => string | undefined): Plugin {
+function siliconFlowChatPlugin(getApiKey: () => string | undefined, port: number | undefined, speech: string, python: string): Plugin {
   const middleware = async (
     req: IncomingMessage,
     res: ServerResponse,
     next: (error?: unknown) => void
   ) => {
-    if (!req.url?.startsWith("/api/chat") || req.method !== "POST") {
+    if (req.method !== "POST" || !["/api/chat", "/api/speech"].includes(req.url ?? "")) {
       next()
       return
     }
 
+    if (req.headers.origin && req.headers.origin !== "http://" + req.headers.host && req.headers.origin !== "https://" + req.headers.host) {
+      return sendJson(res, 403, { error: "仅允许同源请求" })
+    }
+    if (req.url === "/api/speech") {
+      if (!speech || req.headers["content-type"] !== "application/octet-stream") return sendJson(res, 400, { error: "未配置本地识别" })
+      const chunks: Buffer[] = []
+      let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        if (size > 30 * 16000 * 4) return sendJson(res, 413, { error: "音频超过 30 秒" })
+        chunks.push(chunk)
+      }
+      if (!size || size % 4) return sendJson(res, 400, { error: "音频无效" })
+      const child = spawn(python, [path.join(__dirname, "scripts/sensevoice.py"), speech], { timeout: 45000 })
+      res.on("close", () => { if (!child.killed && child.exitCode === null) child.kill() })
+      let text = ""
+      child.stdout.on("data", chunk => { text += chunk })
+      child.stderr.resume()
+      child.stdin.on("error", () => {})
+      child.on("error", () => { if (!res.writableEnded) sendJson(res, 500, { error: "无法启动识别服务" }) })
+      child.on("close", code => {
+        if (!res.writableEnded && !res.destroyed) sendJson(res, code === 0 ? 200 : 500,
+          code === 0 ? { text: text.trim() } : { error: "语音识别失败，请检查模型配置" })
+      })
+      child.stdin.end(Buffer.concat(chunks))
+      return
+    }
     const requestApiKey = readHeader(req.headers["x-siliconflow-api-key"])
     const apiKey = requestApiKey || getApiKey()
-    if (!apiKey) {
+    if (!apiKey && !port) {
       sendJson(res, 400, {
         error: "未配置 SILICONFLOW_API_KEY",
       })
@@ -75,14 +117,17 @@ function siliconFlowChatPlugin(getApiKey: () => string | undefined): Plugin {
         return
       }
 
-      const upstream = await fetch(siliconFlowUrl, {
+      const controller = new AbortController()
+      res.on("close", () => controller.abort())
+      const upstream = await fetch(port ? "http://127.0.0.1:" + port + "/v1/chat/completions" : siliconFlowUrl, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(90000)]),
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          ...(!port ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
         body: JSON.stringify({
-          model: typeof body.model === "string" ? body.model : defaultModel,
+          model: port ? "default_model" : typeof body.model === "string" ? body.model : defaultModel,
           messages,
         }),
       })

@@ -1,10 +1,35 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { executeDomPrimitiveAction } from "../src/primitive-executor"
-import { isElementVisible } from "../src/dom"
+import { extractDomNodes, isElementVisible } from "../src/dom"
 
 afterEach(() => {
   document.body.innerHTML = ""
   vi.restoreAllMocks()
+})
+
+describe("DOM snapshot extraction", () => {
+  it("reads shared ancestor styles once per scan and refreshes them on the next scan", () => {
+    const root = document.createElement("section")
+    root.innerHTML = "<button>One</button><button>Two</button><button>Three</button>"
+    document.body.append(root)
+    const styles = vi.spyOn(window, "getComputedStyle")
+    expect(extractDomNodes(root)).toHaveLength(3)
+    expect(styles.mock.calls.filter(([element]) => element === root)).toHaveLength(1)
+
+    root.style.opacity = "0"
+    expect(extractDomNodes(root)).toHaveLength(0)
+  })
+
+  it("uses native label associations for control IDs containing CSS punctuation", () => {
+    const root = document.createElement("section")
+    const label = document.createElement("label")
+    const input = document.createElement("input")
+    input.id = label.htmlFor = 'task"editor[1]'
+    label.textContent = "任务标题"
+    root.append(label, input)
+    document.body.append(root)
+    expect(extractDomNodes(root)[0]?.object.label).toBe("任务标题")
+  })
 })
 
 describe("DOM primitive executor", () => {

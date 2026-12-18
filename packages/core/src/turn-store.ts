@@ -43,7 +43,9 @@ class MemoryInteractionTurnStore implements InteractionTurnStore {
   }
 
   create(turn: InteractionTurn, options: { active?: boolean } = {}): void {
-    if (!this.turns.has(turn.id)) this.order.push(turn.id)
+    const stored = this.turns.get(turn.id)
+    if (stored && (isTerminalTurnStatus(stored.status) || turn.revision < stored.revision)) return
+    if (!stored) this.order.push(turn.id)
     this.turns.set(turn.id, turn)
     if (options.active ?? !isTerminalTurnStatus(turn.status)) {
       this.activeTurnId = turn.id
@@ -97,8 +99,11 @@ class MemoryInteractionTurnStore implements InteractionTurnStore {
 
   private prune(): void {
     while (this.order.length > this.maxRetainedTurns) {
-      const oldest = this.order.shift()
-      if (!oldest) return
+      const index = this.order.findIndex(id => isTerminalTurnStatus(this.turns.get(id)!.status))
+      const pruneIndex = index >= 0 ? index : this.order.findIndex(id =>
+        id !== this.activeTurnId && ["created", "ready", "listening"].includes(this.turns.get(id)!.status))
+      if (pruneIndex < 0) return
+      const [oldest] = this.order.splice(pruneIndex, 1)
       this.turns.delete(oldest)
       if (this.activeTurnId === oldest) this.activeTurnId = undefined
     }

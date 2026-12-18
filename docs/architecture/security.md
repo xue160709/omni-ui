@@ -6,7 +6,7 @@ OmniUI is designed so models propose commands while your app keeps authority ove
 
 Do not expose model API keys in browser bundles.
 
-Recommended production setup:
+Use a server resolver in production.
 
 ```text
 Browser
@@ -19,9 +19,11 @@ Browser
 
 Use model-provider helpers such as `createOpenAIResolver()` only in trusted server runtimes. Browser apps should call your own resolver endpoint.
 
+The to-do demo stores a user-supplied key in browser local storage for local experimentation. Same-origin scripts can read it. Keep production credentials on the server and avoid using the demo's opt-in model debug logging with private data. See [snapshot projection and its limits](../guides/privacy.md).
+
 ## Business Authority
 
-- OmniUI does not bypass business permissions.
+- Enforce business permissions and idempotency at the server handling writes. A local confirmation fingerprint only checks command consistency.
 - Executors remain owned by the business project.
 - External resolvers only return candidate commands.
 - Commands must pass local schema validation before dispatch.
@@ -36,4 +38,4 @@ Use model-provider helpers such as `createOpenAIResolver()` only in trusted serv
 
 ## Server Resolver Boundary
 
-The server resolver should return semantic candidates, not perform business writes. The browser runtime still validates target anchors, action schemas, policy, confirmation, and executor availability.
+The server resolver should only return semantic candidates. Keep writes in the authorized business service. The browser runtime still validates target anchors, action schemas, policy, confirmation, and executor availability.

@@ -50,8 +50,12 @@ export function actionMatchesObject(
 ): boolean {
   const attachTo = spec.attachTo
 
-  if (attachTo?.id && object.id === attachTo.id) return true
-  if (attachTo?.entityType && object.entity?.type === attachTo.entityType) return true
+  // An explicit identity is a constraint. A role alone may also expose a page/container action.
+  if (attachTo?.id !== undefined && object.id !== attachTo.id) return false
+  if (attachTo?.entityType !== undefined && object.entity?.type !== attachTo.entityType) return false
+  if (attachTo?.id !== undefined || attachTo?.entityType !== undefined) {
+    return !attachTo.role || object.role === attachTo.role
+  }
   if (attachTo?.role && object.role === attachTo.role) return true
 
   if (spec.executeScope === "page") return object.type === "page"
@@ -201,7 +205,7 @@ export function buildActionPayload(
   const target = snapshot.visibleObjects.find((object) => object.id === context.targetId)
 
   if (!spec || !target) {
-    return { type: context.actionId, ...(context.candidate?.params ?? {}) }
+    return { ...(context.candidate?.params ?? {}), type: context.actionId }
   }
 
   const actionContext: ActionContext = {
@@ -218,9 +222,9 @@ export function buildActionPayload(
       : resolveParamPaths(spec.paramsFrom ?? {}, actionContext)
 
   return {
-    type: context.actionId,
     ...(context.candidate?.params ?? {}),
     ...mappedParams,
+    type: context.actionId,
   }
 }
 

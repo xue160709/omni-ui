@@ -36,11 +36,11 @@ export function confirmationGrantMatchesCommand(
   now = Date.now()
 ): boolean {
   if (!confirmation) return false
-  if (confirmation.expiresAt && confirmation.expiresAt <= now) return false
+  if (confirmation.expiresAt !== undefined && (!Number.isFinite(confirmation.expiresAt) || confirmation.expiresAt <= now)) return false
 
-  const canonical = confirmation.bindingCanonical ?? confirmation.decisionBinding.canonical
+  const canonical = confirmation.bindingCanonical ?? confirmation.decisionBinding?.canonical
   const fingerprint =
-    confirmation.bindingFingerprint ?? confirmation.decisionBinding.fingerprint
+    confirmation.bindingFingerprint ?? confirmation.decisionBinding?.fingerprint
 
   return (
     confirmation.turnId === command.turnId &&

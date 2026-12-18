@@ -1,3 +1,4 @@
+import { redactInteractionState, redactObjectState, redactText } from "./redaction"
 import type {
   ActionAttachTarget,
   ExecuteScope,
@@ -121,75 +122,50 @@ export function actionSpecToManifestAction(spec: RegisteredActionSpec): AppManif
     attachTo: spec.attachTo,
     executeScope: spec.executeScope,
     risk: spec.risk,
-    requiresConfirmation: spec.requiresConfirmation,
+    requiresConfirmation: spec.confirmation?.required ?? spec.requiresConfirmation,
   }
 }
 
 // 中文：为 LLM 生成精简 manifest，上下文只包含稳定、可 JSON 化、可执行决策需要的信息。
 // English: Builds a compact LLM manifest with stable, JSON-safe fields needed for execution decisions.
 export function createLlmManifestContext(
-  manifest?: AppInteractionManifest
+  manifest?: AppInteractionManifest,
+  isActionAllowed: (id: string) => boolean = () => true
 ): LlmInteractionManifest | undefined {
   if (!manifest) return undefined
 
   return {
-    routes: (manifest.routes ?? []).map((route) => ({
-      id: route.id,
-      label: route.label,
-      path: route.path,
-      aliases: route.aliases,
-      active: route.active,
-      state: sanitizeManifestState(route.state) as Record<string, unknown> | undefined,
-      actionId: route.actionId ?? NAVIGATION_GOTO_ACTION_ID,
-    })),
-    actions: (manifest.actions ?? []).map((action) => ({
-      id: action.id,
-      namespace: action.namespace,
-      label: action.label,
-      aliases: action.aliases,
-      attachTo: action.attachTo,
-      executeScope: action.executeScope,
-      risk: action.risk,
-      requiresConfirmation: action.requiresConfirmation,
-    })),
-    objects: (manifest.objects ?? []).map((object) => ({
+    routes: (manifest.routes ?? [])
+      .filter(route => isActionAllowed(route.actionId ?? NAVIGATION_GOTO_ACTION_ID))
+      .map(route => ({
+        id: route.id,
+        label: redactText(route.label),
+        path: redactText(route.path),
+        aliases: route.aliases?.map(alias => redactText(alias)),
+        active: route.active,
+        state: redactInteractionState(route.state),
+        actionId: route.actionId ?? NAVIGATION_GOTO_ACTION_ID,
+      })),
+    actions: (manifest.actions ?? [])
+      .filter(action => isActionAllowed(action.id))
+      .map(action => ({
+        id: action.id,
+        namespace: action.namespace,
+        label: redactText(action.label),
+        aliases: action.aliases?.map(alias => redactText(alias)),
+        attachTo: action.attachTo,
+        executeScope: action.executeScope,
+        risk: action.risk,
+        requiresConfirmation: action.requiresConfirmation,
+      })),
+    objects: (manifest.objects ?? []).map(object => ({
       id: object.id,
       type: object.type,
       role: object.role,
-      label: object.label,
-      aliases: object.aliases,
-      state: sanitizeManifestState(object.state) as Record<string, unknown> | undefined,
-      actions: object.actions,
+      label: redactText(object.label),
+      aliases: object.aliases?.map(alias => redactText(alias)),
+      state: redactObjectState(object),
+      actions: object.actions?.filter(isActionAllowed),
     })),
   }
-}
-
-// 中文：manifest state 可能来自任意应用对象，这里会去掉函数、symbol、循环引用等不可安全序列化的值。
-// English: Manifest state can come from arbitrary app objects, so unsafe values such as functions, symbols, and cycles are removed.
-function sanitizeManifestState(value: unknown, seen = new WeakSet<object>()): unknown {
-  if (value == null) return value
-  if (typeof value === "string" || typeof value === "boolean") return value
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
-  if (typeof value === "bigint") return value.toString()
-  if (typeof value === "function" || typeof value === "symbol" || typeof value === "undefined") {
-    return undefined
-  }
-  if (value instanceof Date) return value.toISOString()
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => sanitizeManifestState(item, seen))
-      .filter((item) => typeof item !== "undefined")
-  }
-  if (typeof value === "object") {
-    if (seen.has(value)) return undefined
-    seen.add(value)
-    const output: Record<string, unknown> = {}
-    Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
-      const sanitized = sanitizeManifestState(item, seen)
-      if (typeof sanitized !== "undefined") output[key] = sanitized
-    })
-    seen.delete(value)
-    return output
-  }
-  return undefined
 }

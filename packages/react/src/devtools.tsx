@@ -24,7 +24,7 @@ export function OmniDevTools({ turnId, className }: OmniDevToolsProps) {
 
   if (!inspectedTurn) {
     return (
-      <section className={className} data-omni-devtools="">
+      <section className={className} data-omni-devtools="" data-mm-ignore="true">
         <h2>OmniUI DevTools</h2>
         <p>No active turn</p>
       </section>
@@ -32,7 +32,7 @@ export function OmniDevTools({ turnId, className }: OmniDevToolsProps) {
   }
 
   return (
-    <section className={className} data-omni-devtools="">
+    <section className={className} data-omni-devtools="" data-mm-ignore="true">
       <h2>OmniUI DevTools</h2>
       <TurnSummary turn={inspectedTurn} />
       <TraceSummary trace={trace} />

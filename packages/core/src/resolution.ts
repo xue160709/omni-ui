@@ -1,5 +1,6 @@
 import {
   defaultFusionWeights,
+  hasConflictingVoiceIntent,
   rankInteractionCandidates,
   resolveFusionWeights,
   type FusionRankerOptions,
@@ -21,6 +22,9 @@ import type {
   TargetReference,
 } from "./turn"
 import { buildFusionContext, type FusionContext } from "./fusion-context"
+import { projectLegacyFocus } from "./focus"
+import { validConfidence } from "./confidence"
+import { isNegativeOrQuestion, matchingDomainActions } from "./references"
 
 export type FusionOutcome =
   | {
@@ -225,7 +229,7 @@ function adjustVoiceAlternativeResolution(
   alternative: VoiceResolutionAlternative
 ): ResolvedInteraction {
   if (!input) return resolution
-  const confidenceScale = alternative.confidence ?? input.confidence ?? 1
+  const confidenceScale = validConfidence(alternative.confidence ?? input.confidence ?? 1)
   const reason =
     alternative.text === input.text
       ? resolution.reason
@@ -239,10 +243,11 @@ function adjustVoiceAlternativeResolution(
   return {
     ...resolution,
     utterance: input.text,
-    confidence: clamp01(resolution.confidence * confidenceScale),
+    asrConfidence: alternative.confidence ?? input.confidence,
+    confidence: validConfidence(resolution.confidence) * confidenceScale,
     targetCandidates: resolution.targetCandidates?.map((candidate) => ({
       ...candidate,
-      confidence: clamp01(candidate.confidence * confidenceScale),
+      confidence: validConfidence(candidate.confidence) * confidenceScale,
     })),
     reason,
   }
@@ -269,12 +274,15 @@ export async function resolveInteractionTurn(input: {
   fusion?: FusionRankerOptions
 }): Promise<ResolutionBundle> {
   if (input.signal?.aborted) throw new Error("Resolution was aborted.")
-  if (input.turn.contextEpoch !== input.contextEpoch) throw new Error("Turn context epoch changed.")
+  if (input.turn.contextEpoch !== input.contextEpoch || input.snapshot.contextEpoch !== input.contextEpoch ||
+      input.turn.anchor.contextHash !== input.snapshot.contextHash) {
+    throw new Error("Turn context epoch changed.")
+  }
 
   const startedAt = input.now ?? Date.now()
   const resolverIds: string[] = []
   const hypotheses: SemanticIntentHypothesis[] = []
-  let legacyResolution: ResolvedInteraction | undefined
+  let clarificationReason: string | undefined
   const fusionContext = buildFusionContext({
     turnId: input.turn.id,
     resolutionRevision: input.turn.resolutionRevision,
@@ -285,10 +293,21 @@ export async function resolveInteractionTurn(input: {
     timing: {
       beforeMs: input.fusion?.weights?.eventWindowBeforeMs ?? defaultFusionWeights.eventWindowBeforeMs,
       afterMs: input.fusion?.weights?.eventWindowAfterMs ?? defaultFusionWeights.eventWindowAfterMs,
+      maxRecentAgeMs: input.fusion?.weights?.recentGuiTargetMaxAgeMs,
     },
   })
+  // Apply time and context constraints before a resolver can turn "this" into an explicit ID.
+  const resolverSnapshot = {
+    ...input.snapshot,
+    unifiedFocus: fusionContext.focus,
+    focus: projectLegacyFocus(fusionContext.focus),
+    recentEvents: fusionContext.events,
+  }
 
-  for (const resolver of orderResolvers(input.resolvers, input.mode)) {
+  // A weaker recognition alternative must not turn an explicit refusal into consent.
+  const ordered = isNegativeOrQuestion(input.turn.input.text) || hasConflictingVoiceIntent(fusionContext.utterance)
+    ? [] : orderResolvers(input.resolvers, input.mode)
+  for (const resolver of ordered) {
     if (input.signal?.aborted) throw new Error("Resolution was aborted.")
     if (shouldSkipResolver(resolver, input.mode)) continue
     if (shouldShortCircuitResolverGroup(resolver, input.mode, fusionContext, hypotheses, input.fusion)) {
@@ -297,17 +316,20 @@ export async function resolveInteractionTurn(input: {
 
     const output = await resolver.resolve({
       utterance: input.turn.input.text,
-      snapshot: input.snapshot,
+      snapshot: resolverSnapshot,
       turnId: input.turn.id,
       voiceInput: input.turn.input.kind === "text" ? undefined : input.turn.input,
-      recentEvents: input.snapshot.recentEvents,
+      recentEvents: fusionContext.events,
       signal: input.signal,
     })
+    if (input.signal?.aborted) throw new Error("Resolution was aborted.")
     resolverIds.push(output.resolverId)
     if (output.kind === "hypotheses") {
-      hypotheses.push(...normalizeHypotheses(output.hypotheses, output.resolverId))
+      hypotheses.push(...normalizeHypotheses(output.hypotheses, output.resolverId, inferResolverKind(resolver)))
     } else {
-      legacyResolution = output.resolution
+      if (output.resolution.status === "needs_clarification") {
+        clarificationReason = output.resolution.reason ?? "target_ambiguous"
+      }
       hypotheses.push(
         ...resolvedInteractionToHypotheses(
           output.resolution,
@@ -326,7 +348,9 @@ export async function resolveInteractionTurn(input: {
   )
   const mergedHypotheses = mergeDuplicateHypotheses(modeAdjustedHypotheses)
   const ranked = rankInteractionCandidates(fusionContext, mergedHypotheses, input.fusion)
-  const fusion = toFusionOutcome(ranked)
+  const fusion: FusionOutcome = ranked.status === "not_found" && clarificationReason
+    ? { status: "needs_clarification", reason: clarificationReason, candidates: [] }
+    : toFusionOutcome(ranked)
   const completedAt = Date.now()
 
   return {
@@ -339,8 +363,7 @@ export async function resolveInteractionTurn(input: {
     startedAt,
     completedAt,
     fusionSummary: summarizeFusionContext(fusionContext),
-    legacyResolution:
-      legacyResolution ?? legacyResolvedInteractionFromBundle(input.turn, fusion, mergedHypotheses),
+    legacyResolution: legacyResolvedInteractionFromBundle(input.turn, fusion, mergedHypotheses),
   }
 }
 
@@ -401,19 +424,22 @@ function toFusionOutcome(result: FusionRankerResult): FusionOutcome {
   return {
     status: result.status,
     reason: result.reason,
+    ...(result.status === "needs_clarification" && result.missingSlots ? { missingSlots: result.missingSlots } : {}),
     candidates: result.candidates,
   }
 }
 
 function normalizeHypotheses(
   hypotheses: SemanticIntentHypothesis[],
-  resolverId: string
+  resolverId: string,
+  resolverKind: ResolverKind
 ): SemanticIntentHypothesis[] {
   return hypotheses.map((hypothesis, index) => ({
     ...hypothesis,
     id: hypothesis.id || `${resolverId}:hypothesis:${index + 1}`,
     resolverId: hypothesis.resolverId || resolverId,
-    confidence: clamp01(hypothesis.confidence),
+    source: resolverKind === "model" ? "llm" : hypothesis.source,
+    confidence: validConfidence(hypothesis.confidence),
   }))
 }
 
@@ -427,8 +453,11 @@ function resolvedInteractionToHypotheses(
     return []
   }
 
+  if (resolution.status === "needs_clarification" && !resolution.targetCandidates?.length &&
+      !resolution.targetId) return []
+
   const references =
-    resolution.targetCandidates?.map((candidate) => ({
+    (resolution.status === "resolved" && resolution.targetId ? undefined : resolution.targetCandidates)?.map((candidate) => ({
       targetReference: { kind: "explicit_id", objectId: candidate.id } satisfies TargetReference,
       confidence: candidate.confidence,
       actionHint: inferLegacyActionHint(resolution, candidate.id, snapshot),
@@ -460,7 +489,9 @@ function resolvedInteractionToHypotheses(
     actionHint: reference.actionHint,
     targetReference: reference.targetReference,
     slots: resolution.params ?? {},
-    confidence: clamp01(reference.confidence),
+    confidence: validConfidence(reference.confidence),
+    asrConfidence: resolution.asrConfidence,
+    requiresClarification: resolution.status === "needs_clarification",
     reason: resolution.reason,
   }))
 }
@@ -474,12 +505,23 @@ function mergeDuplicateHypotheses(
       intent: hypothesis.intent,
       actionHint: hypothesis.actionHint,
       targetReference: hypothesis.targetReference,
+      modelTargetIdHint: hypothesis.modelTargetIdHint,
+      missingSlots: hypothesis.missingSlots,
+      requiresClarification: hypothesis.requiresClarification,
       slots: hypothesis.slots,
     })
     const existing = byKey.get(key)
     if (!existing || hypothesis.confidence > existing.confidence) byKey.set(key, hypothesis)
   }
-  return [...byKey.values()]
+  // N-best alternatives and independent resolvers can reuse the same local ID.
+  const seen = new Set<string>()
+  return [...byKey.values()].map(hypothesis => {
+    let id = hypothesis.id
+    let suffix = 1
+    while (seen.has(id)) id = `${hypothesis.id}#${++suffix}`
+    seen.add(id)
+    return id === hypothesis.id ? hypothesis : { ...hypothesis, id }
+  })
 }
 
 function applyResolverModeHypothesisPolicy(
@@ -515,34 +557,14 @@ function inferLegacyActionHint(
 
   const target = snapshot.visibleObjects.find((object) => object.id === targetId)
   if (!target) return undefined
-  const actions = target.actions ?? []
-  const primitives = target.primitiveActions ?? []
-  const domain = (suffixes: string[]) =>
-    actions.find((action) =>
-      suffixes.some((suffix) =>
-        suffix.startsWith(".")
-          ? action.endsWith(suffix)
-          : action === suffix || action.endsWith(`.${suffix}`)
-      )
-    )
-  const primitive = (candidates: string[]) =>
-    primitives.find((action) => candidates.includes(action))
-
-  if (resolution.intent === "complete") {
-    return domain([".complete", "complete"]) ?? primitive(["check", "toggle"])
-  }
-  if (resolution.intent === "delete") {
-    return domain([".delete", "delete"])
-  }
-  if (resolution.intent === "open" || resolution.intent === "navigate") {
-    return domain([".open", ".goto", ".navigate", "open", "goto", "navigate"]) ??
-      primitive(["press", "open"])
-  }
-  if (resolution.intent === "select") {
-    return domain([".filter", ".select", ".goto", ".navigate", "goto", "navigate"]) ??
-      primitive(["press", "selectByLabel", "selectByIndex"])
-  }
-
+  const actions = matchingDomainActions(target, resolution.intent)
+  if (actions.length) return actions.length === 1 ? actions[0] : undefined
+  const supported = new Set<string>(target.primitiveActions)
+  const primitive = (candidates: string[]) => candidates.find(action => supported.has(action))
+  if (resolution.intent === "complete") return primitive(["check", "toggle"])
+  if (resolution.intent === "uncomplete") return primitive(["uncheck", "toggle"])
+  if (resolution.intent === "open" || resolution.intent === "navigate") return primitive(["press", "open"])
+  if (resolution.intent === "select") return primitive(["press", "selectByLabel", "selectByIndex"])
   return undefined
 }
 
@@ -633,5 +655,5 @@ function warnResolverKindFallback(id: string): void {
 }
 
 function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value))
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0
 }

@@ -57,22 +57,15 @@ export async function waitForCommandPostcondition(
   const timeoutMs = Math.max(0, options.timeoutMs ?? 0)
   const intervalMs = Math.max(0, options.intervalMs ?? 16)
   const startedAt = Date.now()
-  let lastResult: VerificationResult | undefined
-
-  do {
-    lastResult = await verifyCommandPostcondition({
+  while (true) {
+    const result = await verifyCommandPostcondition({
       ...options,
       after: options.getSnapshot(),
     })
-    if (lastResult.ok) return lastResult
-    if (timeoutMs === 0) return lastResult
-    await sleep(intervalMs)
-  } while (Date.now() - startedAt < timeoutMs)
-
-  return lastResult ?? {
-    ok: false,
-    code: "verification_failed",
-    reason: "Postcondition did not pass before timeout.",
+    const remaining = timeoutMs - (Date.now() - startedAt)
+    if (result.ok || !Number.isFinite(remaining) || remaining <= 0) return result
+    // Read once more after the last wait, even if the event loop woke at the deadline.
+    await sleep(Math.min(intervalMs, remaining))
   }
 }
 

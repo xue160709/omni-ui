@@ -1,5 +1,5 @@
 import type { InteractionObject } from "@xue160709/omni-ui-core/advanced"
-import { getElementLabel, isElementVisible } from "./dom"
+import { getElementLabel, isDisabled, isElementVisible } from "./dom"
 import type { RegisteredGroup, RegisteredNode } from "./runtime-types"
 
 export function resolveRegisteredNodeLabel(node: RegisteredNode): string | undefined {
@@ -16,33 +16,45 @@ export function buildGroupObjects(
 ): InteractionObject[] {
   // 中文：列表容器会给子项推断可见序号，从而支持“第一个/第二项”等自然语言。
   // English: List containers infer visible-order indexes for children, enabling phrases like "first item" or "second item".
-  const listGroups = Array.from(groups.values()).filter((group) => group.role === "list")
+  const visible = Array.from(groups.values())
+    .filter(group => isElementVisible(group.element))
+    .sort(compareElementOrder)
+  const byElement = new Map(visible.map(group => [group.element, group]))
+  const childrenByGroup = new Map<string, string[]>()
+  const indexes = new Map<string, number>()
+  for (const object of rawObjects) {
+    let current = elementMap.get(object.id)?.parentElement
+    while (current) {
+      const group = byElement.get(current)
+      if (group) {
+        // Keep the nearest parent for pointing, and all descendants for scope checks.
+        object.parent ??= group.id
+        const children = childrenByGroup.get(group.id) ?? []
+        children.push(object.id)
+        childrenByGroup.set(group.id, children)
+      }
+      current = current.parentElement
+    }
+  }
 
-  return Array.from(groups.values()).filter((group) => isElementVisible(group.element)).map((group) => {
-    const children = rawObjects
-      .filter((object) => {
-        const element = elementMap.get(object.id)
-        return element ? group.element.contains(element) : false
-      })
-      .map((object) => object.id)
-
-    const parentList = listGroups.find(
-      (list) => list.id !== group.id && list.element.contains(group.element)
-    )
-    const siblings = parentList
-      ? Array.from(groups.values())
-          .filter(
-            (candidate) =>
-              candidate.role === group.role &&
-              candidate.id !== parentList.id &&
-              parentList.element.contains(candidate.element)
-          )
-          .sort(compareElementOrder)
-      : []
-    const index =
-      parentList?.indexBy === "visible_order"
-        ? siblings.findIndex((item) => item.id === group.id) + 1
-        : undefined
+  return visible.map(group => {
+    const children = childrenByGroup.get(group.id) ?? []
+    let parent: RegisteredGroup | undefined
+    let parentList: RegisteredGroup | undefined
+    for (let current = group.element.parentElement; current; current = current.parentElement) {
+      const ancestor = byElement.get(current)
+      parent ??= ancestor
+      if (ancestor?.role === "list") {
+        parentList = ancestor
+        break
+      }
+    }
+    let index: number | undefined
+    if (parentList?.indexBy === "visible_order") {
+      const key = JSON.stringify([parentList.id, group.role])
+      index = (indexes.get(key) ?? 0) + 1
+      indexes.set(key, index)
+    }
     const inferredState = inferGroupState(group, children, elementMap)
     const primaryControl = inferPrimaryControl(children, elementMap)
     const aliases = [...(group.aliases ?? [])]
@@ -58,7 +70,7 @@ export function buildGroupObjects(
       label: group.label,
       aliases,
       entity: group.entity,
-      parent: parentList?.id,
+      parent: parent?.id,
       children,
       primaryControl,
       indexBy: group.indexBy,
@@ -117,6 +129,9 @@ function inferGroupState(
   // 中文：Group 状态从子控件推断常见业务线索，例如列表项完成状态和表单字段消息。
   // English: Group state infers common business cues from children, such as item completion and form field messages.
   const state: Record<string, unknown> = {}
+  const selected = group.element.getAttribute("aria-selected")
+  if (selected !== null) state.selected = selected === "true"
+  if (isDisabled(group.element)) state.enabled = false
   const checkbox = children
     .map((childId) => elementMap.get(childId))
     .find(
@@ -193,7 +208,21 @@ function isActionControl(element: HTMLElement): boolean {
 }
 
 export function shouldObserveMutation(mutation: MutationRecord): boolean {
+  // The attribute can make its own subtree ignored. Remove its old snapshot entries first.
+  if (mutation.attributeName === "data-mm-ignore") {
+    return !isIgnoredRuntimeTarget(mutation.target.parentElement)
+  }
   if (isIgnoredRuntimeTarget(mutation.target)) return false
+
+  // Observe text that can name a control without reacting to unrelated counters or traces.
+  if (mutation.type === "characterData") {
+    const parent = mutation.target.parentElement
+    if (!parent) return false
+    if (parent.closest("button, a[href], select, label, [role], [data-mm-node-id], [data-mm-role]")) return true
+    const label = parent.closest("[id]")
+    return Boolean(label && Array.from(parent.ownerDocument.querySelectorAll("[aria-labelledby]"))
+      .some(control => control.getAttribute("aria-labelledby")?.split(/\s+/).includes(label.id)))
+  }
 
   if (mutation.type !== "childList") return true
 

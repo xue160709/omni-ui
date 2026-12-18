@@ -179,6 +179,7 @@ External resolvers can propose candidate commands, but local validation, policy,
 - [Quick Start](docs/getting-started/quick-start.md)
 - [Chinese Quick Start](docs/getting-started/quick-start.zh-CN.md)
 - [Concepts](docs/concepts/index.md)
+- [Multimodal fusion audit and replay instructions (Chinese)](docs/multimodal-fusion-audit.zh-CN.md)
 - [Public API](docs/reference/public-api.md)
 - [DevTools](docs/guides/devtools.md)
 - [Error Codes](docs/troubleshooting/error-codes.md)
@@ -196,4 +197,4 @@ npm run verify:release
 
 `npm run dev` starts the `apps/demo-todo` development server. `npm run verify:release` runs typecheck, unit tests, builds, registry validation, the minimal example, and package-consumer tarball checks.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [packages/README.md](packages/README.md) for contributor-oriented package details.
+See the [package guide](packages/README.md) for contributor-oriented package details.

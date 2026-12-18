@@ -1,13 +1,12 @@
 import { attachDomainActions } from "./action-registry"
 import { createUnifiedFocus, deriveActiveContext, projectLegacyFocus, type UnifiedFocus } from "./focus"
 import {
-  createLlmManifestContext,
   createManifestObjects,
   type AppInteractionManifest,
   type LlmInteractionManifest,
 } from "./manifest"
 import { normalizePrimitiveActions } from "./primitive"
-import { projectSnapshotForModel, redactInteractionState } from "./privacy"
+import { projectSnapshotForModel } from "./privacy"
 import type {
   ContextObject,
   EntityRef,
@@ -236,7 +235,7 @@ export function createLlmSnapshotContext(
       risk: spec.risk,
       requiresConfirmation: spec.requiresConfirmation,
     })),
-    manifest: createLlmManifestContext(projected.manifest),
+    manifest: projected.manifest,
   }
 }
 
@@ -273,7 +272,7 @@ function summarizeObjectForLlm(object: InteractionObject): LlmSnapshotContextObj
     children: object.children,
     primaryControl: object.primaryControl,
     entity: object.entity,
-    state: redactInteractionState(object.state) as InteractionState | undefined,
+    state: object.state,
     actions: object.actions,
     primitiveActions: object.actions?.length ? undefined : object.primitiveActions,
     options: object.options,

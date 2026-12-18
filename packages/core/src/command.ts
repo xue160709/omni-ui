@@ -18,6 +18,7 @@ export type SnapshotAnchor = {
   focusRevision: number
   capturedAt: number
   objectStateFingerprints?: Record<string, Record<string, string>>
+  objectIdentities?: Record<string, string>
 }
 
 export type CommandSource = {
@@ -113,6 +114,7 @@ export type RuntimeError = {
 }
 
 export type DispatchResult = {
+  requestId?: string
   ok: boolean
   status: DispatchStatus
   commandId: string
@@ -163,7 +165,12 @@ export function createSnapshotAnchor(
     focusRevision: options.focusRevision ?? snapshot.focusRevision ?? 0,
     capturedAt: options.capturedAt ?? Date.now(),
     objectStateFingerprints: createObjectStateFingerprints(snapshot.visibleObjects),
+    objectIdentities: Object.fromEntries(snapshot.visibleObjects.map(object => [object.id, interactionObjectIdentity(object)])),
   }
+}
+
+export function interactionObjectIdentity(object: InteractionObject): string {
+  return JSON.stringify([object.type, object.role, object.entity?.type, object.entity?.id])
 }
 
 export function buildCommandEnvelope(input: BuildCommandEnvelopeInput): CommandEnvelope {
@@ -173,6 +180,8 @@ export function buildCommandEnvelope(input: BuildCommandEnvelopeInput): CommandE
   if (input.kind === "domain") {
     const decisionBinding = createDecisionBinding({
       turnId: input.turnId,
+      source: input.source,
+      createdAt,
       kind: input.kind,
       targetId: input.targetId,
       actionIdOrPrimitive: input.actionId,
@@ -199,6 +208,8 @@ export function buildCommandEnvelope(input: BuildCommandEnvelopeInput): CommandE
   const primitiveAction = normalizePrimitiveAction(input.primitiveAction)
   const decisionBinding = createDecisionBinding({
     turnId: input.turnId,
+    source: input.source,
+    createdAt,
     kind: input.kind,
     targetId: input.targetId,
     actionIdOrPrimitive: primitiveAction,
@@ -226,14 +237,18 @@ export function buildCommandEnvelope(input: BuildCommandEnvelopeInput): CommandE
 
 export function createDecisionBinding(input: {
   turnId: string
+  source?: CommandSource
+  createdAt?: number
   kind: CommandEnvelope["kind"]
   targetId: string
   actionIdOrPrimitive: string
   params: Record<string, unknown>
-  anchor: Pick<SnapshotAnchor, "stateVersion" | "contextHash" | "focusRevision">
+  anchor: Pick<SnapshotAnchor, "stateVersion" | "contextHash" | "focusRevision" | "objectIdentities">
 }): DecisionBinding {
   const canonical = stableStringify({
     turnId: input.turnId,
+    source: input.source,
+    createdAt: input.createdAt,
     kind: input.kind,
     targetId: input.targetId,
     actionIdOrPrimitive: input.actionIdOrPrimitive,
@@ -243,6 +258,7 @@ export function createDecisionBinding(input: {
       contextHash: input.anchor.contextHash,
       contextEpoch: "contextEpoch" in input.anchor ? input.anchor.contextEpoch : 0,
       focusRevision: input.anchor.focusRevision,
+      targetIdentity: input.anchor.objectIdentities?.[input.targetId],
     },
   })
 
@@ -280,9 +296,9 @@ export function buildCommandFromTurnDecision(input: {
   const source =
     input.source ??
     ({
-      modality: turn.source,
+      modality: decision.clarifiedBy === "voice" ? "voice" : turn.source,
       resolverIds: uniqueResolverIds(turn, decision),
-      modelGenerated: turn.hypotheses.some((hypothesis) => hypothesis.source === "llm"),
+      modelGenerated: turn.hypotheses.find(hypothesis => hypothesis.id === decision.hypothesisId)?.source === "llm",
     } satisfies CommandSource)
 
   if (decision.actionId) {

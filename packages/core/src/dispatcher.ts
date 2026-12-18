@@ -1,6 +1,6 @@
 import { actionMatchesObject } from "./action-registry"
 import { confirmationGrantMatchesCommand } from "./confirmation"
-import { fingerprintInteractionStateKey } from "./command"
+import { createDecisionBinding, fingerprintInteractionStateKey, interactionObjectIdentity } from "./command"
 import { normalizePrimitiveActions } from "./primitive"
 import { safeParseRuntimeSchema } from "./schema"
 import { validateCommandScope } from "./scope"
@@ -35,6 +35,7 @@ export type PrimitiveExecutor = (
 ) => ActionExecutionResult | Promise<ActionExecutionResult>
 
 export type DispatchCommandOptions = {
+  operations?: import("./operations").OperationLedger
   candidate?: ResolvedInteraction
   utterance?: string
   confirmation?: ConfirmationGrant
@@ -69,7 +70,9 @@ export async function dispatchCommand(
   }
 
   emitPhase(options, { phase: "validation", state: "started", at: Date.now() })
-  const validation = await validateCommand(snapshot, command, options)
+  let params = command.params
+  const validation = await validateForDispatch(snapshot, command, options, parsed => { params = parsed })
+  if (options.signal?.aborted) return createCancelledResult(command)
   if (!validation.ok) {
     emitPhase(options, {
       phase: "validation",
@@ -86,20 +89,10 @@ export async function dispatchCommand(
     validation,
   })
 
-  if (options.policyAdapter) {
-    const policy = await options.policyAdapter({
-      snapshot,
-      command,
-      candidate: options.candidate,
-      utterance: options.utterance,
-    })
-    if (!policy.ok) {
-      return createRejectedResult(command, {
-        ok: false,
-        code: policy.code ?? "policy_denied",
-        reason: policy.reason,
-      })
-    }
+  const live = validateBeforeExecution(snapshot, command, options)
+  if (!live.ok) {
+    emitPhase(options, { phase: "validation", state: "rejected", at: Date.now(), validation: live })
+    return createRejectedResult(command, live)
   }
 
   if (command.kind === "primitive") {
@@ -126,6 +119,7 @@ export async function dispatchCommand(
         return createCancelledResult(command)
       }
       emitPhase(options, { phase: "execution", state: "started", at: Date.now() })
+      if (options.signal?.aborted) return createCancelledResult(command)
       const execution = await options.executePrimitive(command, { target, snapshot })
       emitPhase(options, {
         phase: "execution",
@@ -163,7 +157,7 @@ export async function dispatchCommand(
   }
   const execute = spec.execute
 
-  const action = buildCommandActionPayload(command, parseCommandParams(spec, command.params))
+  const action = buildCommandActionPayload(command, params)
   const context: ActionContext = {
     actionId: command.actionId,
     target,
@@ -175,6 +169,8 @@ export async function dispatchCommand(
     utterance: options.utterance,
   }
 
+  let requestId: string | undefined
+  const resource = target.entity ? JSON.stringify([target.entity.type, target.entity.id]) : target.id
   try {
     const runExecution = async () => {
       if (options.signal?.aborted) {
@@ -182,6 +178,22 @@ export async function dispatchCommand(
         return createCancelledResult(command)
       }
       emitPhase(options, { phase: "execution", state: "started", at: Date.now() })
+      // Phase observers can synchronously stop the turn. Check again at the actual write boundary.
+      if (options.signal?.aborted) return createCancelledResult(command)
+      if (options.operations) {
+        const operation = options.operations.begin({
+          resource, turnId: command.turnId, commandId: command.commandId, actionId: command.actionId,
+        })
+        if (!operation) return createRejectedResult(command, {
+          ok: false, code: "conflict_locked", reason: "该对象的上一次操作仍需核实",
+        })
+        requestId = operation.requestId
+        context.requestId = requestId
+        if (options.signal?.aborted || options.operations.get(requestId)?.cancelRequestedAt !== undefined) {
+          options.operations.receive(requestId, { version: 0, status: "cancelled" })
+          return createCancelledResult(command)
+        }
+      }
       const execution = await execute(action, context)
       const normalizedExecution = normalizeLegacyExecution(execution)
       emitPhase(options, {
@@ -191,6 +203,10 @@ export async function dispatchCommand(
         execution: normalizedExecution,
       })
       const result = normalizeExecutionResult(command, normalizedExecution)
+      if (requestId) {
+        result.requestId = requestId
+        if (normalizedExecution.status === "pending") options.operations?.finish(requestId, normalizedExecution)
+      }
 
       if (
         spec.postcondition &&
@@ -212,11 +228,19 @@ export async function dispatchCommand(
           at: Date.now(),
           verification,
         })
+        if (requestId) {
+          if (verification.ok) options.operations?.finish(requestId, { status: "changed", effectId: normalizedExecution.effectId })
+          else options.operations?.uncertain(requestId)
+        }
         return applyVerificationToDispatchResult(result, verification)
       }
 
+      if (requestId && normalizedExecution.status !== "pending") options.operations?.finish(requestId, normalizedExecution)
       return result
     }
+    if (options.operations?.locked(resource)) return createRejectedResult(command, {
+      ok: false, code: "conflict_locked", reason: "该对象的上一次操作仍需核实",
+    })
     const conflictKey = resolveConflictKey(spec, context)
     if (conflictKey && options.conflictLock?.isLocked(conflictKey)) {
       return createRejectedResult(command, {
@@ -229,8 +253,10 @@ export async function dispatchCommand(
       ? await options.conflictLock.run(conflictKey, runExecution)
       : await runExecution()
   } catch (error) {
+    if (requestId) options.operations?.uncertain(requestId)
     emitPhase(options, { phase: "execution", state: "failed", at: Date.now() })
     return {
+      ...(requestId ? { requestId } : {}),
       ok: false,
       status: "failed",
       commandId: command.commandId,
@@ -246,14 +272,43 @@ export async function dispatchCommand(
   }
 }
 
-export async function validateCommand(
+type ValidationOptions = Pick<DispatchCommandOptions,
+  "candidate" | "utterance" | "confirmation" | "allowIrrelevantAnchorStateDrift" | "policyAdapter">
+
+export function validateCommand(
   snapshot: InteractionSnapshot,
   command: CommandEnvelope,
-  options: Pick<
-    DispatchCommandOptions,
-    "candidate" | "utterance" | "confirmation" | "allowIrrelevantAnchorStateDrift"
-  > = {}
+  options: ValidationOptions = {}
 ): Promise<ValidationResult> {
+  return validateForDispatch(snapshot, command, options)
+}
+
+async function validateForDispatch(
+  snapshot: InteractionSnapshot,
+  command: CommandEnvelope,
+  options: ValidationOptions,
+  onParsed?: (params: Record<string, unknown>) => void
+): Promise<ValidationResult> {
+  const validation = await validateCommandContent(snapshot, command, options, onParsed)
+  if (!validation.ok || !options.policyAdapter) return validation
+  const policy = await options.policyAdapter({
+    snapshot, command, candidate: options.candidate, utterance: options.utterance,
+  })
+  return policy.ok === true
+    ? { ok: true }
+    : { ok: false, code: policy.code ?? "policy_denied", reason: policy.reason }
+}
+
+async function validateCommandContent(
+  snapshot: InteractionSnapshot,
+  command: CommandEnvelope,
+  options: ValidationOptions,
+  onParsed?: (params: Record<string, unknown>) => void
+): Promise<ValidationResult> {
+  if (!command.anchor) return { ok: false, code: "missing_anchor", reason: "缺少原始 Snapshot anchor" }
+  if (!bindingIsCurrent(command)) {
+    return { ok: false, code: "invalid_binding", reason: "命令内容与原始决定不一致" }
+  }
   const target = snapshot.visibleObjects.find((object) => object.id === command.targetId)
   if (!target) {
     return {
@@ -263,6 +318,10 @@ export async function validateCommand(
     }
   }
 
+  if (command.anchor.objectIdentities &&
+      command.anchor.objectIdentities[target.id] !== interactionObjectIdentity(target)) {
+    return { ok: false, code: "state_changed", reason: "原目标已被其他对象替换" }
+  }
   const enabledValidation = validateTargetEnabled(target)
   if (!enabledValidation.ok) return enabledValidation
 
@@ -366,6 +425,7 @@ export async function validateCommand(
         reason: "操作参数不符合 schema",
       }
     }
+    onParsed?.(parsed.data)
   }
 
   const requiresConfirmation = spec.confirmation?.required ?? spec.requiresConfirmation
@@ -377,20 +437,23 @@ export async function validateCommand(
         reason: "焦点或选择已变化，请重新确认操作目标",
       }
     }
-    const confirmationValidation = validateConfirmationGrant(options.confirmation, command)
+    const confirmationValidation = validateConfirmationGrant(options.confirmation, command, spec.confirmation?.expiresInMs)
     if (!confirmationValidation.ok) return confirmationValidation
   }
 
   if (spec.authorize) {
     const authorization = await spec.authorize({
       actionId: spec.id,
+      command,
+      turnId: command.turnId,
       target,
       snapshot,
       candidate: options.candidate,
       utterance: options.utterance,
     })
 
-    if (authorization === false) {
+    if (authorization !== true && !(authorization && typeof authorization === "object" &&
+        typeof authorization.ok === "boolean")) {
       return {
         ok: false,
         code: "authorization_denied",
@@ -514,8 +577,8 @@ export function buildCommandActionPayload(
   params: Record<string, unknown> = command.params as Record<string, unknown>
 ): ActionPayload {
   return {
-    type: command.actionId,
     ...params,
+    type: command.actionId,
   }
 }
 
@@ -568,7 +631,8 @@ function confirmationMatchesCommand(
 
 function validateConfirmationGrant(
   confirmation: ConfirmationGrant | undefined,
-  command: CommandEnvelope
+  command: CommandEnvelope,
+  expiresInMs = 30_000
 ): ValidationResult {
   if (!confirmation) {
     return {
@@ -578,7 +642,10 @@ function validateConfirmationGrant(
     }
   }
 
-  if (confirmation.expiresAt && confirmation.expiresAt <= Date.now()) {
+  const deadline = command.createdAt + expiresInMs
+  if (!Number.isFinite(deadline) || deadline <= Date.now() ||
+      (confirmation.expiresAt !== undefined && (!Number.isFinite(confirmation.expiresAt) ||
+       confirmation.expiresAt <= Date.now()))) {
     return {
       ok: false,
       code: "confirmation_expired",
@@ -597,13 +664,61 @@ function validateConfirmationGrant(
   return { ok: true }
 }
 
-function parseCommandParams(
-  spec: RegisteredActionSpec,
-  params: Readonly<Record<string, unknown>>
-): Record<string, unknown> {
-  if (!spec.paramsSchema) return params as Record<string, unknown>
-  const parsed = safeParseRuntimeSchema(spec.paramsSchema, params)
-  return parsed.success ? parsed.data : (params as Record<string, unknown>)
+function bindingIsCurrent(command: CommandEnvelope): boolean {
+  try {
+    const binding = createDecisionBinding({
+      turnId: command.turnId,
+      source: command.source,
+      createdAt: command.createdAt,
+      kind: command.kind,
+      targetId: command.targetId,
+      actionIdOrPrimitive: command.kind === "domain" ? command.actionId : command.primitiveAction,
+      params: command.params,
+      anchor: command.anchor,
+    })
+    return command.decisionBinding?.canonical === binding.canonical &&
+      command.decisionBinding.fingerprint === binding.fingerprint
+  } catch {
+    return false
+  }
+}
+
+// Authorization and policy adapters can yield to a newer UI. Never refresh an old decision's anchor.
+export function validateBeforeExecution(
+  snapshot: InteractionSnapshot,
+  command: CommandEnvelope,
+  options: DispatchCommandOptions
+): ValidationResult {
+  const current = options.getSnapshot?.() ?? snapshot
+  const spec = command.kind === "domain" ? snapshot.actionSpecs[command.actionId] : undefined
+  if (spec?.confirmation?.required ?? spec?.requiresConfirmation) {
+    const grant = validateConfirmationGrant(options.confirmation, command, spec?.confirmation?.expiresInMs)
+    if (!grant.ok) return grant
+  }
+  const anchor = validateCommandAnchor(current, command, spec ? getDomainAnchorValidationOptions(spec, options) : {})
+  if (!anchor.ok) return anchor
+  if (current.focusRevision !== command.anchor.focusRevision) {
+    return { ok: false, code: "focus_changed", reason: "焦点或选择已变化，请重新确认操作目标" }
+  }
+  const target = current.visibleObjects.find(object => object.id === command.targetId)
+  if (!target) return { ok: false, code: "target_missing", reason: "操作目标已不可见" }
+  const before = snapshot.visibleObjects.find(object => object.id === command.targetId)
+  if (before?.entity?.type !== target.entity?.type || before?.entity?.id !== target.entity?.id ||
+      before?.role !== target.role) {
+    return { ok: false, code: "state_changed", reason: "操作目标已变化" }
+  }
+  const enabled = validateTargetEnabled(target)
+  if (!enabled.ok) return enabled
+  if (command.kind === "domain") {
+    const live = current.actionSpecs[command.actionId]
+    if (!live || live.execute !== spec?.execute || live.authorize !== spec?.authorize ||
+        !actionMatchesObject(live, target) || !target.actions?.includes(command.actionId)) {
+      return { ok: false, code: "capability_missing", reason: "目标的可用操作已变化" }
+    }
+  } else if (!normalizePrimitiveActions(target.primitiveActions)?.includes(command.primitiveAction)) {
+    return { ok: false, code: "capability_missing", reason: "目标的控件操作已变化" }
+  }
+  return validateCommandScope(current, target, spec)
 }
 
 function resolveConflictKey(

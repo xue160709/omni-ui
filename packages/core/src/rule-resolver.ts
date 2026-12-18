@@ -1,3 +1,4 @@
+import { extractOrdinal, hasUnsupportedOrdinal, isNegativeOrQuestion, ordinalMatches, parseOrdinalNumber, preferRenderedEntities } from "./references"
 import type {
   IntentResolver,
   InteractionObject,
@@ -66,12 +67,15 @@ export function createConfiguredRuleResolver(
     id: options.id ?? "configured-rule",
     kind: "rule",
     resolve({ utterance, snapshot }) {
+      if (isNegativeOrQuestion(utterance)) {
+        return { status: "unsupported", utterance, confidence: 0, reason: "未收到明确的执行指令" }
+      }
       for (const rule of options.rules) {
         const match = matchRulePatterns(utterance, rule.patterns)
         if (!match) continue
 
-        const target = resolveRuleTarget(snapshot, rule.target, match)
-        if (!target) {
+        const targets = resolveRuleTargets(snapshot, rule.target, match)
+        if (!targets.length) {
           return {
             status: "not_found",
             utterance,
@@ -83,10 +87,13 @@ export function createConfiguredRuleResolver(
         }
 
         return {
-          status: "resolved",
+          status: targets.length === 1 ? "resolved" : "needs_clarification",
           utterance,
           intent: rule.intent ?? rule.id,
-          targetId: target.id,
+          targetId: targets.length === 1 ? targets[0].id : undefined,
+          targetCandidates: targets.length > 1
+            ? targets.map(({ id }) => ({ id, confidence: rule.confidence ?? 0.92 }))
+            : undefined,
           actionId: rule.actionId,
           primitiveAction: rule.primitiveAction,
           params: resolveRuleParams(rule.params, match),
@@ -145,121 +152,55 @@ function compilePattern(pattern: string): RegExp {
   return new RegExp(source, "i")
 }
 
-function resolveRuleTarget(
+function resolveRuleTargets(
   snapshot: InteractionSnapshot,
   target: LocalRuleTarget,
   match: PatternMatch
-): InteractionObject | undefined {
-  // 中文：字符串 target 是最常用的简写；对象 target 用于指定 slot、role 或 entityType 等细节。
-  // English: String targets are the common shorthand; object targets add detail such as slot, role, or entityType.
-  if (target === "page.current" || (typeof target === "object" && target.kind === "page")) {
-    return snapshot.page
-  }
-
+): InteractionObject[] {
   if (typeof target === "string") {
-    if (target === "route.byLabel") {
-      return findObjectByName(snapshot, readSlot(match, "route"), { role: "route" })
-    }
-
-    if (target === "object.byLabel") {
-      return findObjectByName(snapshot, readSlot(match))
-    }
-
-    if (target === "object.byIndex") {
-      return findObjectByIndex(snapshot, readOrdinal(match))
-    }
-
-    if (target === "object.byLabelOrIndex") {
-      return findObjectByIndex(snapshot, readOrdinal(match)) ?? findObjectByName(snapshot, readSlot(match))
-    }
-
-    const entityTarget = target.match(/^entity\.(.+)\.by(Label|Index|LabelOrIndex)$/)
-    if (entityTarget) {
-      const entityType = entityTarget[1]
-      const by = entityTarget[2]
-      if (by === "Index") return findObjectByIndex(snapshot, readOrdinal(match), { entityType })
-      if (by === "Label") return findObjectByName(snapshot, readSlot(match), { entityType })
-      return (
-        findObjectByIndex(snapshot, readOrdinal(match), { entityType }) ??
-        findObjectByName(snapshot, readSlot(match), { entityType })
-      )
-    }
-
-    return undefined
+    if (target === "page.current") return snapshot.page ? [snapshot.page] : []
+    if (target === "route.byLabel") return resolveRuleTargets(snapshot, { kind: "route" }, match)
+    const parsed = target.match(/^(?:object|entity\.(.+))\.by(Label|Index|LabelOrIndex)$/)
+    if (!parsed) return []
+    const by = parsed[2] === "Index" ? "index" : parsed[2] === "Label" ? "label" : "labelOrIndex"
+    return resolveRuleTargets(snapshot, parsed[1]
+      ? { kind: "entity", entityType: parsed[1], by }
+      : { kind: "object", by }, match)
   }
 
-  if (target.kind === "route") {
-    return findObjectByName(snapshot, readSlot(match, target.slot ?? "route"), { role: "route" })
-  }
-
-  if (target.kind === "entity") {
-    const by = target.by ?? "labelOrIndex"
-    const ordinal = readOrdinal(match, target.slot)
-    const label = readSlot(match, target.slot)
-    if (by === "index") return findObjectByIndex(snapshot, ordinal, { entityType: target.entityType })
-    if (by === "label") return findObjectByName(snapshot, label, { entityType: target.entityType })
-    return (
-      findObjectByIndex(snapshot, ordinal, { entityType: target.entityType }) ??
-      findObjectByName(snapshot, label, { entityType: target.entityType })
-    )
-  }
-
-  const by = target.by ?? "labelOrIndex"
-  const ordinal = readOrdinal(match, target.slot)
-  const label = readSlot(match, target.slot)
-  if (by === "index") return findObjectByIndex(snapshot, ordinal, { role: target.role })
-  if (by === "label") return findObjectByName(snapshot, label, { role: target.role })
-  return (
-    findObjectByIndex(snapshot, ordinal, { role: target.role }) ??
-    findObjectByName(snapshot, label, { role: target.role })
-  )
-}
-
-function findObjectByName(
-  snapshot: InteractionSnapshot,
-  text: string,
-  filter: { role?: string; entityType?: string } = {}
-): InteractionObject | undefined {
-  const query = normalizeSpeech(text)
-  if (!query) return undefined
-
-  const objects = snapshot.visibleObjects.filter((object) => {
+  if (target.kind === "page") return snapshot.page ? [snapshot.page] : []
+  const objects = snapshot.visibleObjects.filter(object => {
     if (object.type === "page") return false
-    if (filter.role && object.role !== filter.role) return false
-    if (filter.entityType && object.entity?.type !== filter.entityType) return false
-    return true
+    if (target.kind === "route") return object.role === "route"
+    if (target.kind === "entity") return object.entity?.type === target.entityType
+    return !target.role || object.role === target.role
   })
+  const by = target.kind === "route" ? "label" : target.by ?? "labelOrIndex"
+  const value = readSlot(match, target.slot ?? (target.kind === "route" ? "route" : undefined))
+  if (by !== "label") {
+    if (hasUnsupportedOrdinal(value)) return []
+    // A template such as 第{item}个 captures only the numeral. Never read another slot's index.
+    const ordinal = extractOrdinal(value) ??
+      (by === "index" || match.text.includes("第" + value) ? parseOrdinalNumber(value) : undefined)
+    if (ordinal !== undefined) {
+      const candidates = target.kind === "object" && !target.role
+        ? objects.filter(object => object.role === "list_item" || object.type === "composite")
+        : objects
+      return ordinalMatches(candidates, ordinal)
+    }
+    if (by === "index") return []
+  }
 
-  // 中文：先精确匹配 label/alias，再允许包含匹配，以兼顾可靠性和自然表达。
-  // English: Exact label/alias matches run before containment matches to balance reliability and natural phrasing.
-  return (
-    objects.find((object) =>
-      getObjectNames(object).some((name) => normalizeSpeech(name) === query)
-    ) ??
-    objects.find((object) =>
-      getObjectNames(object).some((name) => {
-        const normalized = normalizeSpeech(name)
-        return normalized.includes(query) || query.includes(normalized)
-      })
-    )
+  const query = normalizeSpeech(value)
+  if (!query) return []
+  const names = objects.map(object => ({
+    object, values: getObjectNames(object).map(normalizeSpeech).filter(Boolean),
+  }))
+  const exact = names.filter(item => item.values.includes(query))
+  const matched = exact.length ? exact : names.filter(item =>
+    item.values.some(name => name.includes(query) || query.includes(name))
   )
-}
-
-function findObjectByIndex(
-  snapshot: InteractionSnapshot,
-  ordinal: number | undefined,
-  filter: { role?: string; entityType?: string } = {}
-): InteractionObject | undefined {
-  if (!ordinal) return undefined
-
-  return snapshot.visibleObjects
-    .filter((object) => {
-      if (filter.role && object.role !== filter.role) return false
-      if (filter.entityType && object.entity?.type !== filter.entityType) return false
-      return object.role === "list_item" || object.type === "composite"
-    })
-    .sort((a, b) => Number(a.state?.index ?? 9999) - Number(b.state?.index ?? 9999))
-    .find((object) => object.state?.index === ordinal)
+  return preferRenderedEntities(matched.map(item => item.object))
 }
 
 function resolveRuleParams(
@@ -294,32 +235,6 @@ function readSlot(match: PatternMatch, preferred?: string): string {
     match.values.name ??
     match.text
   )
-}
-
-function readOrdinal(match: PatternMatch, preferred?: string): number | undefined {
-  const value = readSlot(match, preferred)
-  return extractOrdinal(value) ?? extractOrdinal(match.text)
-}
-
-function extractOrdinal(text: string): number | undefined {
-  const digitMatch = text.match(/第\s*(\d+)\s*(个|项|条|行)?/)
-  if (digitMatch) return Number(digitMatch[1])
-
-  const ordinalWords: Record<string, number> = {
-    一: 1,
-    二: 2,
-    两: 2,
-    三: 3,
-    四: 4,
-    五: 5,
-    六: 6,
-    七: 7,
-    八: 8,
-    九: 9,
-    十: 10,
-  }
-  const wordMatch = text.match(/第\s*([一二两三四五六七八九十])\s*(个|项|条|行)?/)
-  return wordMatch ? ordinalWords[wordMatch[1]] : undefined
 }
 
 function getObjectNames(object: InteractionObject): string[] {

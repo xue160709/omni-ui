@@ -10,7 +10,7 @@ import {
   type IntentResolver,
 } from "@xue160709/omni-ui-react"
 import { OmniDevTools } from "@xue160709/omni-ui-react/devtools"
-import { useActiveInteractionTurn } from "@xue160709/omni-ui-react/advanced"
+import { useActiveInteractionTurn, useInteractionTurn } from "@xue160709/omni-ui-react/advanced"
 
 type Account = {
   id: string
@@ -179,51 +179,49 @@ function AccountTable({ accounts }: { accounts: Account[] }) {
 function ControlPanel() {
   const api = useInteractionApi()
   const activeTurn = useActiveInteractionTurn()
-  const [message, setMessage] = React.useState("Ready")
-  const pendingTurn =
-    activeTurn?.status === "awaiting_confirmation" ? activeTurn : undefined
+  const latest = useInteractionTurn(api.lastResolution?.provenance?.turnId)
+  const pendingTurn = activeTurn?.status === "awaiting_confirmation" ? activeTurn : undefined
+  const targetId = pendingTurn?.pendingCommand?.targetId
+  const targetLabel = api.snapshot.visibleObjects.find(object => object.id === targetId)?.label
 
-  async function askModel(text: string) {
-    const result = await api.submitUtterance(text)
-    setMessage(
-      result.pendingCommand
-        ? "Confirmation required before the archive action can run."
-        : result.error ?? `Result: ${result.dispatch?.status ?? result.resolution.status}`
-    )
-  }
-
-  async function confirm() {
-    if (!pendingTurn) return
-    const result = await api.confirmTurn(pendingTurn.id)
-    setMessage(`Confirmed: ${result.status}`)
-  }
-
-  function cancel() {
-    if (!pendingTurn) return
-    api.cancelTurn(pendingTurn.id, "User cancelled archive confirmation.")
-    setMessage("Cancelled pending archive request.")
+  function statusMessage() {
+    if (pendingTurn) return `Archive ${targetLabel ?? targetId}? Confirm to continue.`
+    if (activeTurn?.status === "needs_clarification") return "Which account should be archived?"
+    if (activeTurn) return `Status: ${activeTurn.status}`
+    if (latest?.status === "cancelled") return "Cancelled pending archive request."
+    if (latest?.status === "committed") return "Archive confirmed."
+    if (latest) return latest.error?.message ?? `Result: ${latest.status}`
+    return api.lastResolution ? "No archive action was requested." : "Ready"
   }
 
   return (
-    <aside className="side-panel">
+    <aside className="side-panel" data-mm-ignore="true">
       <div className="panel-section">
         <h2>Model prompt</h2>
-        <button type="button" onClick={() => void askModel("Archive Acme Corp")}>
+        <button type="button" onClick={() => void api.submitUtterance("Archive Acme Corp")}>
           Archive Acme Corp
         </button>
-        <button type="button" onClick={() => void askModel("Archive Nova Labs")}>
+        <button type="button" onClick={() => void api.submitUtterance("Archive Nova Labs")}>
           Archive Nova Labs
         </button>
       </div>
 
       <div className="panel-section">
         <h2>Confirmation</h2>
-        <p>{message}</p>
+        <p role="status">{statusMessage()}</p>
         <div className="button-row">
-          <button type="button" onClick={() => void confirm()} disabled={!pendingTurn}>
+          <button
+            type="button"
+            onClick={() => pendingTurn && void api.confirmTurn(pendingTurn.id)}
+            disabled={!pendingTurn}
+          >
             Confirm
           </button>
-          <button type="button" onClick={cancel} disabled={!pendingTurn}>
+          <button
+            type="button"
+            onClick={() => pendingTurn && api.cancelTurn(pendingTurn.id, "User cancelled archive confirmation.")}
+            disabled={!pendingTurn}
+          >
             Cancel
           </button>
         </div>

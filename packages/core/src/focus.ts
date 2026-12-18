@@ -1,3 +1,4 @@
+import { validConfidence } from "./confidence"
 import type {
   ContextObject,
   FocusInfo,
@@ -8,6 +9,8 @@ import type {
 
 export type FocusTarget = {
   objectId: string
+  /** Identifies the initiating event across semantic, recent and raw event views. */
+  eventId?: string
   source: FocusInfo["source"]
   confidence: number
   timestamp: number
@@ -22,11 +25,13 @@ export type UnifiedFocus = {
   inputFocus?: FocusTarget
   semanticFocus?: FocusTarget
   selectedObjectIds: string[]
+  selectedAt?: number
   recentTargets: FocusTarget[]
   revision: number
 }
 
 export type FocusOptions = {
+  eventId?: string
   source?: FocusTarget["source"]
   confidence?: number
   timestamp?: number
@@ -45,6 +50,7 @@ export function createUnifiedFocus(input: Partial<UnifiedFocus> = {}): UnifiedFo
     inputFocus: input.inputFocus,
     semanticFocus: input.semanticFocus,
     selectedObjectIds: input.selectedObjectIds ?? [],
+    selectedAt: input.selectedAt,
     recentTargets: input.recentTargets ?? [],
     revision: input.revision ?? 0,
   }
@@ -57,10 +63,11 @@ export function createFocusTarget(
   const timestamp = options.timestamp ?? Date.now()
   return {
     objectId,
+    eventId: options.eventId,
     source: options.source ?? "programmatic",
-    confidence: options.confidence ?? 1,
+    confidence: validConfidence(options.confidence ?? 1),
     timestamp,
-    expiresAt: options.ttlMs ? timestamp + options.ttlMs : undefined,
+    expiresAt: options.ttlMs !== undefined ? timestamp + options.ttlMs : undefined,
   }
 }
 
@@ -70,9 +77,7 @@ export function setSemanticFocus(
   options: FocusOptions = {}
 ): UnifiedFocus {
   const target = createFocusTarget(objectId, {
-    source: options.source ?? "programmatic",
-    confidence: options.confidence,
-    timestamp: options.timestamp,
+    ...options,
     ttlMs: options.ttlMs ?? 15_000,
   })
 
@@ -92,10 +97,8 @@ export function setInputFocus(
     ? {
         ...focus,
         inputFocus: createFocusTarget(objectId, {
+          ...options,
           source: options.source ?? "gui",
-          confidence: options.confidence,
-          timestamp: options.timestamp,
-          ttlMs: options.ttlMs,
         }),
       }
     : {
@@ -108,11 +111,13 @@ export function setInputFocus(
 
 export function setSelectedObjects(
   focus: UnifiedFocus,
-  selectedObjectIds: string[]
+  selectedObjectIds: string[],
+  selectedAt?: number
 ): UnifiedFocus {
   return withRevisionIfChanged(focus, {
     ...focus,
     selectedObjectIds: Array.from(new Set(selectedObjectIds)),
+    selectedAt,
   })
 }
 
@@ -137,47 +142,41 @@ export function deriveActiveContext(
 export function reduceFocusEvent(
   focus: UnifiedFocus,
   event: InteractionEvent,
-  snapshot: Pick<InteractionSnapshot, "visibleObjects" | "contextStack">,
+  snapshot: Pick<InteractionSnapshot, "visibleObjects" | "contextStack"> & { contextEpoch?: number },
   options: FocusReducerOptions = {}
 ): UnifiedFocus {
+  if (!Number.isFinite(event.timestamp) || (event.contextEpoch !== undefined &&
+      snapshot.contextEpoch !== undefined && event.contextEpoch !== snapshot.contextEpoch)) return focus
   const now = options.now ?? event.timestamp
   let next = pruneUnifiedFocus(focus, snapshot.visibleObjects, now)
 
-  if (event.type === "gui.pointer.activated" && event.target) {
-    const target = resolveSemanticPointerTarget(snapshot.visibleObjects, event.target)
-    if (target && target.type !== "page") {
-      next = setSemanticFocus(next, target.id, {
-        source: "gui",
-        timestamp: event.timestamp,
-        ttlMs: options.semanticTtlMs ?? 15_000,
-      })
+  const evidence = {
+    eventId: event.id,
+    source: focusSourceFromEventModality(event.modality),
+    timestamp: event.timestamp,
+    confidence: validConfidence(event.confidence ?? 1),
+  }
+
+  if ((event.type === "gui.pointer.activated" || event.type === "action.committed") &&
+      event.target && evidence.confidence > 0 &&
+      (!next.semanticFocus || event.timestamp >= next.semanticFocus.timestamp)) {
+    const targetId = event.type === "action.committed" ? event.target
+      : resolveSemanticPointerTarget(snapshot.visibleObjects, event.target)?.id
+    if (targetId && !snapshot.visibleObjects.some(object => object.id === targetId && object.type === "page")) {
+      next = setSemanticFocus(next, targetId, { ...evidence, ttlMs: options.semanticTtlMs ?? 15_000 })
     }
   }
 
-  if (event.type === "gui.focus.changed") {
-    const target = snapshot.visibleObjects.find((object) => object.id === event.target)
-    if (target && isInputFocusObject(target)) {
-      next = setInputFocus(next, event.target, {
-        source: "gui",
-        timestamp: event.timestamp,
-      })
-    }
+  if ((event.type === "gui.focus.changed" || event.type === "gui.focus.cleared") &&
+      (!next.inputFocus || event.timestamp >= next.inputFocus.timestamp)) {
+    const target = event.type === "gui.focus.changed" && evidence.confidence > 0
+      ? snapshot.visibleObjects.find(object => object.id === event.target) : undefined
+    next = setInputFocus(next, target && isInputFocusObject(target) ? target.id : undefined, evidence)
   }
 
-  if (event.type === "gui.focus.cleared") {
-    next = setInputFocus(next, undefined)
-  }
-
-  if (event.type === "gui.selection.changed") {
-    next = setSelectedObjects(next, event.target ? [event.target] : [])
-  }
-
-  if (event.type === "action.committed" && event.target) {
-    next = setSemanticFocus(next, event.target, {
-      source: focusSourceFromEventModality(event.modality),
-      timestamp: event.timestamp,
-      ttlMs: options.semanticTtlMs ?? 15_000,
-    })
+  if (event.type === "gui.selection.changed" && evidence.confidence > 0 &&
+      (next.selectedAt === undefined || event.timestamp >= next.selectedAt)) {
+    next = setSelectedObjects(next, event.target ? [event.target] : [], event.timestamp)
   }
 
   const activeContext = deriveActiveContext(snapshot.contextStack)
@@ -237,7 +236,7 @@ export function pruneUnifiedFocus(
 ): UnifiedFocus {
   const visibleIds = new Set(visibleObjects.map((object) => object.id))
   const isAlive = (target?: FocusTarget) =>
-    Boolean(target && visibleIds.has(target.objectId) && (!target.expiresAt || target.expiresAt > now))
+    Boolean(target && visibleIds.has(target.objectId) && (target.expiresAt === undefined || target.expiresAt > now))
 
   const next = {
     ...focus,
@@ -275,7 +274,13 @@ function pushRecentTarget(recentTargets: FocusTarget[], target: FocusTarget): Fo
 }
 
 function withRevisionIfChanged(previous: UnifiedFocus, next: UnifiedFocus): UnifiedFocus {
-  if (focusEquivalent(previous, next)) return previous
+  if (focusEquivalent(previous, next)) {
+    // Refresh timing and confidence on a repeat activation without invalidating a bound decision.
+    return previous.inputFocus === next.inputFocus && previous.semanticFocus === next.semanticFocus &&
+      previous.selectedAt === next.selectedAt
+      ? previous
+      : next
+  }
   return {
     ...next,
     revision: previous.revision + 1,

@@ -1,3 +1,6 @@
+export { taskControl, TaskSession, OperationLedger } from "@xue160709/omni-ui-core"
+export type { TaskPlan, TaskEffect, TaskOptions, TaskIntent, TaskDraft, TaskChange, TaskField, TaskValue, DialogueTask, FieldSnapshot, OperationRecord, OperationOptions } from "@xue160709/omni-ui-core"
+export * from "./continuous"
 // 中文：React 主入口只暴露常用接入面；低层运行时与诊断工具在 ./advanced、./devtools、./voice-web。
 // English: The React main entry exposes the common integration surface; low-level runtime tools live in ./advanced, ./devtools, and ./voice-web.
 export {

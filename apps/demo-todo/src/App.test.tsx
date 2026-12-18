@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { App } from "./App"
 
 beforeEach(() => {
   window.localStorage.clear()
+  window.sessionStorage.clear()
   window.history.pushState(null, "", "/")
 })
 
@@ -11,6 +12,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   window.localStorage.clear()
+  window.sessionStorage.clear()
   window.history.pushState(null, "", "/")
 })
 
@@ -1002,6 +1004,71 @@ describe("mobile todo app", () => {
       expect(screen.getByText("请先在设置页填写 API Key。")).not.toBeNull()
     })
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("stops listening on chat close and discards transcripts from the old panel session", async () => {
+    const abort = vi.fn()
+    let deliver!: () => void
+    class MockRecognition {
+      onresult?: (event: { results: { transcript: string }[][] }) => void
+      start() { deliver = () => this.onresult?.({ results: [[{ transcript: "旧语音" }]] }) }
+      stop() {}
+      abort = abort
+    }
+    vi.stubGlobal("SpeechRecognition", MockRecognition)
+    render(<App />)
+    fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "保留草稿" } })
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }))
+    expect((screen.getByRole("button", { name: "发送" }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "关闭 Chatbot" }))
+    fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+    await act(async () => { deliver() })
+    expect((screen.getByLabelText("消息") as HTMLTextAreaElement).value).toBe("保留草稿")
+    expect(abort).toHaveBeenCalledTimes(1)
+    expect((screen.getByRole("button", { name: "语音输入" }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("cancels pending model requests on close even if a transport still delivers an action", async () => {
+    let deliver!: (response: Response) => void
+    const response = new Promise<Response>(resolve => { deliver = resolve })
+    const fetchMock = vi.fn((_url: string, _options: RequestInit) => response)
+    vi.stubGlobal("fetch", fetchMock)
+    window.localStorage.setItem("siliconflow_api_key", "test-key")
+    render(<App />)
+    fireEvent.click(screen.getByRole("button", { name: "待办" }))
+    fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "帮我将买牛奶改成完成" } })
+    fireEvent.click(screen.getByRole("button", { name: "发送" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole("button", { name: "关闭 Chatbot" }))
+    fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+    fireEvent.change(screen.getByLabelText("消息"), { target: { value: "完成第二个任务" } })
+    fireEvent.click(screen.getByRole("button", { name: "发送" }))
+    await screen.findByLabelText("取消完成 写周报")
+    await act(async () => {
+      deliver(Response.json({ choices: [{ message: { content: JSON.stringify({
+        type: "interaction_action", resolution: {
+          status: "resolved", targetId: "todo_1", actionId: "todo.complete", confidence: 0.99,
+        },
+      }) } }] }))
+    })
+    expect(screen.queryByLabelText("取消完成 买牛奶")).toBeNull()
+    expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true)
+  })
+
+  it("allows another speech attempt after recognition ends without a transcript", () => {
+    class SilentRecognition {
+      onend?: () => void
+      start() { this.onend?.() }
+      stop() {}
+    }
+    vi.stubGlobal("SpeechRecognition", SilentRecognition)
+    render(<App />)
+    fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }))
+    expect(screen.queryByRole("button", { name: "聆听中" })).toBeNull()
+    expect((screen.getByRole("button", { name: "语音输入" }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it("uses Web Speech API transcripts as chatbot input", async () => {

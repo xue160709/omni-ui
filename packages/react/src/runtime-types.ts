@@ -88,6 +88,7 @@ export type SubmitTurnDispatchOptions = Pick<
 >
 
 export type RuntimeContextValue = {
+  operations?: import("@xue160709/omni-ui-core").OperationLedger
   snapshot: InteractionSnapshot
   lastResolution?: ResolvedInteraction
   getSnapshot: () => InteractionSnapshot
@@ -125,6 +126,7 @@ export type RuntimeContextValue = {
 
 export type InteractionApi = Pick<
   RuntimeContextValue,
+  | "operations"
   | "snapshot"
   | "lastResolution"
   | "getSnapshot"

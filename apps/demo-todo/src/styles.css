@@ -926,6 +926,26 @@ textarea:focus {
   gap: 8px;
 }
 
+.task-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.task-controls select,
+.task-controls button {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--foreground);
+  border-radius: 7px;
+  min-height: 34px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 13px;
+}
+.task-controls select { flex: 1; min-width: 0; width: 100%; }
+.task-controls button:hover { background: var(--accent-soft); }
+.chat-sheet { overflow-y: auto; }
+.chat-log { min-height: 92px; }
 .chat-composer textarea {
   min-height: 82px;
 }

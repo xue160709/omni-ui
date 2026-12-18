@@ -1,9 +1,13 @@
 import {
+  actionMatchesObject,
   createAssistantSnapshotContext,
   createSnapshotAnchor,
   createInteractionAssistantSystemPrompt,
   createLocalInteractionReply,
+  isNegativeOrQuestion,
   parseInteractionAssistantModelReply,
+  preferRenderedEntities,
+  redactText,
   resolveLlmHypothesesAgainstSnapshot,
   shouldSubmitResolvedInteraction,
   validateResolvedInteractionPolicy,
@@ -41,6 +45,8 @@ export type UseInteractionAssistantOptions = {
   snapshot?: {
     maxObjects?: number
     includeRecentEvents?: boolean
+    /** Customize inference only after projection and model policy filtering. */
+    formatPrompt?: (context: ReturnType<typeof createAssistantSnapshotContext>) => string
   }
 }
 
@@ -74,6 +80,11 @@ export function useInteractionAssistant(
   const interaction = useInteractionApi()
   const optionsRef = React.useRef(options)
   optionsRef.current = options
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const trySubmitLocal = React.useCallback(
     async (
@@ -88,6 +99,7 @@ export function useInteractionAssistant(
       }
 
       const resolved = await interaction.resolveText(text)
+      if (!mounted.current) return { handled: false }
 
       if (!shouldSubmitResolvedInteraction(resolved.resolution, localPolicy)) {
         // 中文：本地解析需要澄清时可以直接生成回复；否则交给外部模型继续处理。
@@ -119,6 +131,9 @@ export function useInteractionAssistant(
         return { handled: false }
       }
 
+      if (resolved.resolution.provenance?.source.modelGenerated) {
+        return submitModelResolution(resolved.resolution, undefined, submitOptions, optionsRef.current, interaction)
+      }
       const result = await interaction.dispatchResolution(resolved.resolution, {
         ...submitOptions,
         baseStateVersion: submitOptions.baseStateVersion ?? resolved.snapshot.stateVersion,
@@ -142,6 +157,9 @@ export function useInteractionAssistant(
     ): Promise<LocalAssistantSubmitResult & { content?: string; results?: InteractionSubmitResult[] }> => {
       const currentOptions = optionsRef.current
       const parsed = parseInteractionAssistantModelReply(content, utterance)
+      if (parsed.type !== "message" && isNegativeOrQuestion(utterance)) {
+        return { handled: true, reply: { content: "未收到明确的执行指令，没有执行操作。", state: "ready" } }
+      }
 
       // 中文：模型可以返回语义假设、单个 action、批量 action，或普通消息；只有 proposal 会进入本地裁决/dispatch。
       // English: Model replies may contain semantic hypotheses, one action, a batch, or a plain message; only proposals enter local arbitration/dispatch.
@@ -164,14 +182,10 @@ export function useInteractionAssistant(
 
         if (parsed.type === "interaction_actions") {
           const prepared: ResolvedInteraction[] = []
+          const snapshot = interaction.getSnapshot()
           let forceConfirmation = false
           for (const parsedResolution of parsed.resolutions) {
-            const policyResult = prepareModelResolution(
-              parsedResolution,
-              submitOptions,
-              currentOptions,
-              interaction
-            )
+            const policyResult = prepareModelResolution(parsedResolution, currentOptions, snapshot)
             if ("blocked" in policyResult) {
               return {
                 ...policyResult.blocked,
@@ -185,7 +199,7 @@ export function useInteractionAssistant(
           const batchResult = await interaction.dispatchBatchResolutions(prepared, {
             ...submitOptions,
             forceConfirmation: forceConfirmation || submitOptions.forceConfirmation,
-            baseStateVersion: submitOptions.baseStateVersion ?? interaction.getSnapshot().stateVersion,
+            baseStateVersion: submitOptions.baseStateVersion ?? snapshot.stateVersion,
           })
           const results = batchResult.results
           const failed = results.find((result) => !result.ok || !result.executed)
@@ -235,11 +249,12 @@ export function useInteractionAssistant(
     const snapshotContext = createAssistantSnapshotContext(interaction.getSnapshot(), {
       maxObjects: currentOptions.snapshot?.maxObjects,
       includeRecentEvents: currentOptions.snapshot?.includeRecentEvents,
-      allowedActionIds: currentOptions.modelActionPolicy?.actionIds,
+      allowedActionIds: currentOptions.modelActionPolicy?.allowDomainActions === false
+        ? [] : currentOptions.modelActionPolicy?.actionIds,
       enforceModelCallable: true,
     })
 
-    return createInteractionAssistantSystemPrompt(snapshotContext, currentOptions.prompt)
+    return currentOptions.snapshot?.formatPrompt?.(snapshotContext) ?? createInteractionAssistantSystemPrompt(snapshotContext, currentOptions.prompt)
   }, [interaction])
 
   const createChatMessages = React.useCallback(
@@ -248,7 +263,7 @@ export function useInteractionAssistant(
         role: "system" as const,
         content: createSystemPrompt(),
       },
-      ...messages,
+      ...messages.map(message => ({ ...message, content: redactText(message.content) })),
     ],
     [createSystemPrompt]
   )
@@ -266,16 +281,14 @@ export function useInteractionAssistant(
 
 function prepareModelResolution(
   parsedResolution: ResolvedInteraction,
-  submitOptions: InteractionSubmitOptions,
   currentOptions: UseInteractionAssistantOptions,
-  interaction: InteractionApi
+  snapshot: InteractionSnapshot
 ):
   | { resolution: ResolvedInteraction; forceConfirmation: boolean }
   | {
       blocked: LocalAssistantSubmitResult
       results: InteractionSubmitResult[]
     } {
-  const snapshot = interaction.getSnapshot()
   const resolution = stampModelResolutionProvenance(
     normalizeModelResolutionTarget(parsedResolution, snapshot),
     snapshot
@@ -283,7 +296,6 @@ function prepareModelResolution(
   const modelPolicy = currentOptions.modelActionPolicy ?? defaultModelActionPolicy
   const policyValidation = validateResolvedInteractionPolicy(resolution, modelPolicy, {
     snapshot,
-    confirmedActionId: submitOptions.confirmedActionId,
     source: "model",
   })
   const policyRequiresConfirmation =
@@ -329,44 +341,11 @@ async function submitModelResolution(
   // 中文：模型给出的候选动作会重新按当前 snapshot 归一化并校验，防止 stale target 或越权 action。
   // English: Model-proposed actions are normalized and validated against the current snapshot to prevent stale targets or unauthorized actions.
   const snapshot = interaction.getSnapshot()
-  const resolution = stampModelResolutionProvenance(
-    normalizeModelResolutionTarget(parsedResolution, snapshot),
-    snapshot
-  )
-  const modelPolicy = currentOptions.modelActionPolicy ?? defaultModelActionPolicy
-  const policyValidation = validateResolvedInteractionPolicy(resolution, modelPolicy, {
-    snapshot,
-    confirmedActionId: submitOptions.confirmedActionId,
-    source: "model",
-  })
-  const policyRequiresConfirmation =
-    !policyValidation.ok && policyValidation.code === "confirmation_required"
-
-  if (!policyValidation.ok && !policyRequiresConfirmation) {
-    const target = resolution.targetId
-      ? snapshot.visibleObjects.find((object) => object.id === resolution.targetId)
-      : undefined
-    const result: InteractionSubmitResult = {
-      snapshot,
-      resolution,
-      ok: false,
-      executed: false,
-      target,
-      validation: policyValidation,
-      error: policyValidation.reason,
-    }
-    const reply = createLocalInteractionReply(result, currentOptions.localReply)
-
-    return {
-      handled: Boolean(reply),
-      reply,
-      result,
-    }
-  }
-
-  const result = await interaction.dispatchResolution(resolution, {
+  const prepared = prepareModelResolution(parsedResolution, currentOptions, snapshot)
+  if ("blocked" in prepared) return prepared.blocked
+  const result = await interaction.dispatchResolution(prepared.resolution, {
     ...submitOptions,
-    forceConfirmation: policyRequiresConfirmation || submitOptions.forceConfirmation,
+    forceConfirmation: prepared.forceConfirmation || submitOptions.forceConfirmation,
     baseStateVersion: submitOptions.baseStateVersion ?? snapshot.stateVersion,
   })
   const reply =
@@ -388,6 +367,7 @@ function normalizeModelResolutionTarget(
   // 中文：有些模型会返回 entity id 而不是 object id，这里把它映射回当前可见对象。
   // English: Some models return an entity id instead of an object id; this maps it back to the visible object.
   if (!resolution.targetId) {
+    if (resolution.status !== "resolved") return resolution
     const target = inferTargetFromAction(resolution, snapshot)
     return target
       ? {
@@ -401,9 +381,11 @@ function normalizeModelResolutionTarget(
     return resolution
   }
 
-  const target = snapshot.visibleObjects.find(
-    (object) => object.entity?.id === resolution.targetId
-  )
+  const matches = preferRenderedEntities(snapshot.visibleObjects.filter(object =>
+    object.entity?.id === resolution.targetId &&
+    (!resolution.actionId || object.actions?.includes(resolution.actionId))
+  ))
+  const target = matches.length === 1 ? matches[0] : undefined
 
   return target
     ? {
@@ -412,6 +394,8 @@ function normalizeModelResolutionTarget(
       }
     : resolution
 }
+
+let modelTurnSequence = 0
 
 function stampModelResolutionProvenance(
   resolution: ResolvedInteraction,
@@ -423,7 +407,7 @@ function stampModelResolutionProvenance(
   return {
     ...resolution,
     provenance: {
-      turnId: `assistant_${snapshot.snapshotId}_${Date.now()}`,
+      turnId: `assistant_${snapshot.snapshotId}_${Date.now()}_${++modelTurnSequence}`,
       anchor: createSnapshotAnchor(snapshot),
       source: {
         modality: "assistant",
@@ -445,26 +429,8 @@ function inferTargetFromAction(
   const spec = snapshot.actionSpecs[resolution.actionId]
   if (!spec) return undefined
 
-  const attachTo = spec.attachTo
-  if (attachTo?.id) {
-    const target = snapshot.visibleObjects.find((object) => object.id === attachTo.id)
-    if (target) return target
-  }
-  if (attachTo?.entityType) {
-    const target = snapshot.visibleObjects.find((object) => object.entity?.type === attachTo.entityType)
-    if (target) return target
-  }
-  if (attachTo?.role) {
-    const target = snapshot.visibleObjects.find((object) => object.role === attachTo.role)
-    if (target) return target
-  }
-
-  if (spec.executeScope === "page") {
-    return snapshot.page ?? snapshot.visibleObjects.find((object) => object.type === "page")
-  }
-  if (spec.executeScope === "container") {
-    return snapshot.visibleObjects.find((object) => object.type === "container")
-  }
-
-  return undefined
+  const matches = snapshot.visibleObjects.filter(object => actionMatchesObject(spec, object))
+  const direct = spec.attachTo?.role ? matches.filter(object => object.role === spec.attachTo?.role) : []
+  const targets = preferRenderedEntities(direct.length ? direct : matches)
+  return targets.length === 1 ? targets[0] : undefined
 }
