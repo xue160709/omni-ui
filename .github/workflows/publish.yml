@@ -79,7 +79,7 @@ jobs:
     needs: verify
     if: inputs.version != '' && github.ref == 'refs/heads/main' && github.repository == 'xue160709/omni-ui'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment: npm
     permissions:
       contents: read
@@ -145,15 +145,23 @@ jobs:
           for (const { name, file, integrity } of queue) {
             execFileSync('npm', ['publish', file, '--registry', registry, '--access', 'public',
               '--tag', 'latest', '--provenance', '--ignore-scripts'], { stdio: 'inherit' })
+            // A successful publish can take several minutes to reach the public registry.
+            // Retry only the public read, never the publish operation.
+            const deadline = Date.now() + 5 * 60_000
             for (let attempt = 0; ; attempt++) {
-              const meta = await readRegistry(name)
-              if (meta.versions[version] && meta['dist-tags'].latest === version) {
+              const meta = await readRegistry(name).catch(error => {
+                if (Date.now() >= deadline) throw error
+                console.warn('Retrying registry lookup for', name, error.message)
+                return null
+              })
+              if (meta?.versions[version] && meta['dist-tags'].latest === version) {
                 assert.equal(meta.versions[version].dist.integrity, integrity)
                 console.log('Verified:', name, version)
                 break
               }
-              assert.ok(attempt < 20, name + ' has not propagated yet')
-              await delay(3000)
+              assert.ok(Date.now() < deadline, name + ' has not propagated yet')
+              if (attempt % 6 === 0) console.log('Waiting for npm registry propagation:', name, version)
+              await delay(Math.min(10000, 2000 * (attempt + 1)))
             }
           }
           NODE
