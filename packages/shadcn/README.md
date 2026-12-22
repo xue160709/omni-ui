@@ -1,6 +1,6 @@
 # @xue160709/omni-ui-shadcn
 
-Optional shadcn registry source for OmniUI. Version 0.2.1 expects the React SDK in the range `^0.2.1`.
+Optional shadcn registry source for OmniUI. Version 0.3.0 expects the React SDK in the range `^0.3.0`.
 
 Use `@xue160709/omni-ui-react` directly when you are adding multimodal behavior to an existing React app. Use this registry when you want editable shadcn-style wrappers and starter recipes installed into your project.
 

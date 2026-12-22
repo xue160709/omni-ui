@@ -7,7 +7,7 @@ This guide mirrors [`examples/react-vite-minimal`](../../examples/react-vite-min
 For a React app:
 
 ```bash
-npm install @xue160709/omni-ui-react@0.2.1
+npm install @xue160709/omni-ui-react@0.3.0
 ```
 
 To test the current source tree using local tarballs, run from the repository root:

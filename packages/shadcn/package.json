@@ -1,6 +1,6 @@
 {
   "name": "@xue160709/omni-ui-shadcn",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "shadcn registry source for OmniUI components and recipes.",
   "type": "module",
   "license": "MIT",
@@ -23,7 +23,7 @@
     "test": "vitest run"
   },
   "peerDependencies": {
-    "@xue160709/omni-ui-react": "^0.2.1",
+    "@xue160709/omni-ui-react": "^0.3.0",
     "react": ">=18.2.0"
   }
 }

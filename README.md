@@ -54,7 +54,7 @@ Explore [all 18 states and transitions](docs/concepts/turn-lifecycle.md), [AI Br
 ## Status
 
 Current status: alpha.
-Package version: `0.2.1`.
+Package version: `0.3.0`.
 Protocol version: `1.0`.
 
 [Changelog](CHANGELOG.md) · [Upgrading from 0.1.0](docs/release.md#upgrading-from-010)
@@ -64,7 +64,7 @@ Protocol version: `1.0`.
 For most React apps:
 
 ```bash
-npm install @xue160709/omni-ui-react@0.2.1
+npm install @xue160709/omni-ui-react@0.3.0
 ```
 
 AI Bridge requires version `0.2.0` or later. Upgrade any direct Core, React, and shadcn dependencies together.

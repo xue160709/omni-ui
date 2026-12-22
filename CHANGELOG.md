@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 · 2026-12-22
+
+[Migration from 0.2.x](docs/release.md#upgrading-from-02x) · Protocol 1.0
+
+- Reject late focus events and stale or duplicate voice commands after cancellation, navigation and list reordering.
+- Require confirmation for medium and high risk actions across dispatch paths. Check normalized parameters and recheck policy after asynchronous authorization.
+- Reconcile executor responses with server receipts. Require a matching field version for undo after asynchronous settlement.
+- Report per-item batch outcomes after interruption without replaying feedback on another page. Recover valid drafts and recently settled operations after reload.
+- Keep playback controls separate from cancellation and reject unsupported writes to ARIA-only sliders.
+- Ship Core, React and shadcn together. React pins Core 0.3.0 and shadcn expects the React SDK `^0.3.0`.
+
 ## 0.2.1 · 2026-12-18
 
 - Publish Core, React and shadcn from the same verified GitHub Actions build using npm Trusted Publishing. The SDK runtime and public API are unchanged from 0.2.0.

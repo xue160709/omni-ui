@@ -1,15 +1,25 @@
 # Release
 
-OmniUI is currently alpha. The package version is `0.2.1`. See the [changelog](../CHANGELOG.md) for changes to behavior and integration.
+OmniUI is currently alpha. The package version is `0.3.0`. See the [changelog](../CHANGELOG.md) for changes to behavior and integration.
 
 Package versions and protocol versions are separate. A package can ship `0.x` releases while `@xue160709/omni-ui-core/protocol` exposes protocol serialization version `1.0` for ResolutionBundle, CommandEnvelope, and DispatchResult envelopes.
 
+## Upgrading from 0.2.x
+
+Install the matching packages together with the command below. Discard old pending approvals.
+
+- Medium and high risk actions now require confirmation even on the local path. Use trusted text or GUI approval for high risk tasks. Voice approval of other continuous tasks requires the originating session ID.
+- For AI Bridge, list safe additional top-level schema fields in `confirmationKeys`, keyed by action ID. Render their consequences before approval. Unlisted additions block the proposal.
+- Custom voice adapters should call `onSpeechStart` per utterance and isolate cancelled recognizers. Direct callers should capture `voiceRevision` at speech start or provide epoch millisecond timestamps.
+- Supply the written field's `fieldVersion` on asynchronous success if undo is supported. Receipt `version` orders reports only. Use `onBatchReceipt` for per-command diagnostics.
+- Bind controlled sliders to an application action. Writing ARIA attributes alone is unsupported.
+
 ## Upgrading from 0.1.0
 
-Most existing React applications need only `npm install @xue160709/omni-ui-react@0.2.1`. Applications that already depend on all three packages should update them in one install. The old shadcn package pins the old React SDK. The new React SDK needs its matching Core dependency.
+Most existing React applications need only `npm install @xue160709/omni-ui-react@0.3.0`. Applications that already depend on all three packages should update them in one install. The old shadcn package pins the old React SDK. The new React SDK needs its matching Core dependency.
 
 ```sh
-npm install --save-exact @xue160709/omni-ui-core@0.2.1 @xue160709/omni-ui-react@0.2.1 @xue160709/omni-ui-shadcn@0.2.1
+npm install --save-exact @xue160709/omni-ui-core@0.3.0 @xue160709/omni-ui-react@0.3.0 @xue160709/omni-ui-shadcn@0.3.0
 npm ls @xue160709/omni-ui-core @xue160709/omni-ui-react @xue160709/omni-ui-shadcn
 node --input-type=module -e 'import { useAiBridge } from "@xue160709/omni-ui-react/ai-bridge"; console.log(typeof useAiBridge)'
 ```
