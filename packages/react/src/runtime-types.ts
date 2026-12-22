@@ -63,6 +63,7 @@ export type ActionRegistration = {
 }
 
 export type TurnRuntimeHandle = {
+  reviewedParams?: Readonly<Record<string, unknown>>
   resolverAbort?: AbortController
   previewAbort?: AbortController
   dispatchAbort?: AbortController
@@ -88,6 +89,7 @@ export type SubmitTurnDispatchOptions = Pick<
 >
 
 export type ConfirmTurnOptions = {
+  confirmedBy?: "voice" | "text" | "gui"
   /** A trusted UI may shorten the provider deadline and bind its reviewed schema output. */
   expiresAt?: number
   confirmedParams?: Readonly<Record<string, unknown>>

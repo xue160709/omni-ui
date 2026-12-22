@@ -3,7 +3,7 @@ import * as React from "react"
 import { useInteractionApi } from "./runtime"
 
 export interface VoiceAdapter {
-  start(options?: { signal?: AbortSignal }): Promise<void> | void
+  start(options?: { signal?: AbortSignal; onSpeechStart?: () => void }): Promise<void> | void
   stop(): Promise<void> | void
   subscribe(listener: (input: VoiceInput) => void): () => void
 }
@@ -33,7 +33,10 @@ export function useVoiceAdapter(
   optionsRef.current = options
   interactionRef.current = interaction
   const activeAdapter = React.useRef(adapter)
+  const subscribeAgain = React.useRef<(() => void) | undefined>(undefined)
   const session = React.useRef<{
+    signal: AbortSignal
+    revision?: number
     owner: VoiceAdapter
     cancel: () => void
     stopping: boolean
@@ -60,6 +63,8 @@ export function useVoiceAdapter(
       if (signal?.aborted) abort()
       else signal?.addEventListener("abort", abort, { once: true })
       const current = {
+        signal: controller.signal,
+        revision: interactionRef.current.getSnapshot().voiceRevision,
         owner: adapter,
         stopping: false,
         cancel() {
@@ -69,10 +74,18 @@ export function useVoiceAdapter(
       }
       session.current = current
       try {
-        await adapter.start({ signal: controller.signal })
+        subscribeAgain.current?.()
+        await adapter.start({
+          signal: controller.signal,
+          onSpeechStart: () => {
+            if (session.current === current && !controller.signal.aborted) {
+              current.revision = interactionRef.current.getSnapshot().voiceRevision
+            }
+          },
+        })
       } catch (error) {
         current.cancel()
-        if (session.current === current) session.current = null
+        // Keep the aborted generation closed until the next start.
         throw error
       }
     },
@@ -87,25 +100,52 @@ export function useVoiceAdapter(
   React.useEffect(() => {
     if (!adapter) return undefined
     activeAdapter.current = adapter
-    let subscribed = true
-    const unsubscribe = adapter.subscribe(input => {
-      if (!subscribed) return
-      optionsRef.current.onInput?.(input)
-      const shouldSubmit = input.kind === "final" && optionsRef.current.submitFinal !== false
-      const api = interactionRef.current
-      const work = shouldSubmit ? api.submitVoice(input) : api.resolveVoice(input)
-      void work
-        .then(turn => {
-          if (subscribed) optionsRef.current.onTurn?.(turn)
+    let generation = 0
+    let unsubscribe: (() => void) | undefined
+    const listen = () => {
+      const id = ++generation
+      unsubscribe?.()
+      const current = session.current
+      const valid = () => id === generation && current === session.current && !current?.signal.aborted
+      unsubscribe = adapter.subscribe(input => {
+        if (!valid()) return
+        if (current) {
+          input = { ...input, voiceRevision: current.revision }
+          if (input.kind === "final") current.revision = interactionRef.current.getSnapshot().voiceRevision
+        }
+        optionsRef.current.onInput?.(input)
+        if (!valid()) return
+        const shouldSubmit = input.kind === "final" && optionsRef.current.submitFinal !== false
+        const api = interactionRef.current
+        const work = api.resolveVoice(input).then(async turn => {
+          if (!valid()) {
+            if (turn.status === "ready" || turn.status === "listening") api.cancelTurn(turn.id)
+            return turn
+          }
+          if (!shouldSubmit || turn.status !== "ready") return turn
+          const cancel = () => {
+            if (api.getTurn(turn.id)?.status === "validating") api.cancelTurn(turn.id)
+          }
+          current?.signal.addEventListener("abort", cancel, { once: true })
+          try { return await api.submitTurn(turn.id) }
+          finally { current?.signal.removeEventListener("abort", cancel) }
         })
-        .catch(error => {
-          if (subscribed) optionsRef.current.onError?.(error)
-        })
-    })
+        void work
+          .then(turn => {
+            if (valid()) optionsRef.current.onTurn?.(turn)
+          })
+          .catch(error => {
+            if (valid()) optionsRef.current.onError?.(error)
+          })
+      })
+    }
+    subscribeAgain.current = listen
+    listen()
     return () => {
-      subscribed = false
+      generation++
+      subscribeAgain.current = undefined
       activeAdapter.current = undefined
-      unsubscribe()
+      unsubscribe?.()
       release()
     }
   }, [adapter, release])

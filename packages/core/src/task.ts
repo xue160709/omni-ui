@@ -94,21 +94,43 @@ export class TaskSession {
     try {
       const saved = JSON.parse(options.storage.getItem(this.key) ?? "null")
       if (!saved || saved.scope !== options.scope) return
-      for (const [id, plan] of saved.waiting ?? []) {
-        if (typeof id === "string" && plan?.change && options.validate!(plan.change) &&
-            plan.expected && options.validate!({ ...plan.change, value: plan.expected.value })) this.waiting.set(id, plan)
+      // Treat each row independently. One malformed entry must not hide other drafts.
+      const rows = (value: unknown): unknown[] => Array.isArray(value) ? value : []
+      const text = (value: unknown) => typeof value === "string" && value.length > 0
+      const scalar = (v: unknown) => typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)
+      const field = (v?: FieldSnapshot) => v && scalar(v.value) && (text(v.version) || Number.isFinite(v.version))
+      const draft = (d?: TaskDraft) => {
+        if (!d || typeof d.entityId !== "string" || typeof d.field !== "string" ||
+            (d.value !== undefined && !scalar(d.value)) ||
+            (d.choices !== undefined && !(Array.isArray(d.choices) && d.choices.every(text)))) return false
+        try { return options.validate!(d) } catch (error) { options.onStorageError?.(error); return false }
       }
-      const valid = (t: DialogueTask) => t?.draft && typeof t.id === "string" &&
-        Number.isSafeInteger(t.revision) && options.validate!(t.draft)
-      this.paused = saved.paused.filter(valid).map((t: DialogueTask) => ({ ...t, status: "suspended" }))
+      const relation = (v: string) => ["new", "answer", "revise", "repeat", "continue", "resume", "undo", "redo"].includes(v)
+      const change = (v: TaskChange) => draft(v) && text(v.entityId) && text(v.field) && scalar(v.value)
+      for (const pair of rows(saved.waiting)) {
+        if (!Array.isArray(pair) || pair.length !== 2) continue
+        const [id, plan] = pair
+        if (text(id) && text(plan?.taskId) && text(plan.turnId) && relation(plan.relation) &&
+            Number.isSafeInteger(plan.revision) && change(plan.change) && field(plan.expected) &&
+            draft({ ...plan.change, value: plan.expected.value })) this.waiting.set(id, plan)
+      }
+      const valid = (value: unknown): value is DialogueTask => {
+        const t = value as DialogueTask
+        return text(t?.id) && text(t.turnId) && Number.isFinite(t.updatedAt) && relation(t.relation) &&
+          Number.isSafeInteger(t.revision) && draft(t.draft) && (!t.expected || !!field(t.expected))
+      }
+      this.paused = rows(saved.paused).filter(valid).filter(t => t.status === "suspended")
       if (valid(saved.current)) {
         if (saved.current.status === "completed") this.current = saved.current
         else if (saved.current.status === "active" && !this.pendingPlans.some(([, p]) => p.turnId === saved.current.turnId) && !["undo", "redo"].includes(saved.current.relation)) this.paused.unshift({ ...saved.current, status: "suspended" })
       }
-      const effect = (e: TaskEffect) => e?.change && e.before && e.after && options.validate!(e.change) &&
-        options.validate!({ ...e.change, value: e.before.value }) && e.change.value === e.after.value
-      this.past = saved.past.filter(effect)
-      this.future = saved.future.filter(effect)
+      const effect = (value: unknown): value is TaskEffect => {
+        const e = value as TaskEffect
+        return text(e?.id) && change(e.change) && !!field(e.before) && !!field(e.after) &&
+          draft({ ...e.change, value: e.before.value }) && e.change.value === e.after.value
+      }
+      this.past = rows(saved.past).filter(effect)
+      this.future = rows(saved.future).filter(effect)
     } catch (error) { options.onStorageError?.(error) }
   }
 
@@ -198,6 +220,9 @@ export class TaskSession {
         const restored = this.paused[index]
         if (!restored) return message("找不到这个暂停的任务。")
         if (previous?.status === "active") return message("请先暂停或取消当前任务。")
+        if (restored.draft.entityId && restored.draft.field && !this.options.read(restored.draft)) {
+          return message("原对象已不存在，草稿已保留，请重新选择。")
+        }
         this.paused.splice(index, 1)
         return this.propose(restored.draft, "resume", turnId, restored, true)
       }

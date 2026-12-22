@@ -22,6 +22,7 @@ export type UnifiedFocus = {
     type: "page" | "modal" | "container" | "task"
     id: string
   }
+  inputWatermark?: { epoch?: number; timestamp: number; sequence?: number }
   inputFocus?: FocusTarget
   semanticFocus?: FocusTarget
   selectedObjectIds: string[]
@@ -47,6 +48,7 @@ export type FocusReducerOptions = {
 export function createUnifiedFocus(input: Partial<UnifiedFocus> = {}): UnifiedFocus {
   return {
     activeContext: input.activeContext,
+    inputWatermark: input.inputWatermark,
     inputFocus: input.inputFocus,
     semanticFocus: input.semanticFocus,
     selectedObjectIds: input.selectedObjectIds ?? [],
@@ -167,8 +169,15 @@ export function reduceFocusEvent(
     }
   }
 
-  if ((event.type === "gui.focus.changed" || event.type === "gui.focus.cleared") &&
-      (!next.inputFocus || event.timestamp >= next.inputFocus.timestamp)) {
+  if (event.type === "gui.focus.changed" || event.type === "gui.focus.cleared") {
+    // A blur also advances the clock, even when no input is currently focused.
+    const epoch = snapshot.contextEpoch ?? event.contextEpoch
+    const last = next.inputWatermark
+    if (last && last.epoch === epoch &&
+        (event.timestamp < last.timestamp || (event.timestamp === last.timestamp &&
+          last.sequence !== undefined && (event.sequence ?? -1) <= last.sequence))) return next
+    if ((!last || last.epoch === epoch) && next.inputFocus && event.timestamp < next.inputFocus.timestamp) return next
+    next = { ...next, inputWatermark: { epoch, timestamp: event.timestamp, sequence: event.sequence } }
     const target = event.type === "gui.focus.changed" && evidence.confidence > 0
       ? snapshot.visibleObjects.find(object => object.id === event.target) : undefined
     next = setInputFocus(next, target && isInputFocusObject(target) ? target.id : undefined, evidence)

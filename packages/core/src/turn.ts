@@ -23,6 +23,8 @@ export type VoiceAlternative = {
 }
 
 export type VoiceInput = {
+  /** Captured when listening starts. */
+  voiceRevision?: number
   kind: VoiceTranscriptKind
   text: string
   nBest?: VoiceAlternative[]

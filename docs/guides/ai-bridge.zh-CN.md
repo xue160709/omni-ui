@@ -92,7 +92,7 @@ stateDiagram-v2
 
 中、高风险动作和显式要求确认的动作会先返回 `needs_confirmation`。未声明 `risk` 的动作默认按中风险确认。如果配置了 `allowedRiskLevels`，未分级动作会被过滤。用本地组件显示动作、目标和关键参数。确认按钮绑定当前展示的 `turnId`，不要把确认方法注册成模型工具。
 
-`pendingConfirmation.paramsSummary` 只展示提议中由本地校验保留的字段，使用校验后的值，并排除 `paramsFrom` 绑定的业务字段。若业务规则改名或新增了关键字段，请由可信界面自行补充说明。确认时会复核完整参数，校验结果发生变化就要重新发起操作。
+`pendingConfirmation.paramsSummary` 只展示提议中由本地校验保留的字段，使用校验后的值，并排除 `paramsFrom` 绑定的业务字段。如果校验新增了提议之外的顶层字段，必须在本地配置中允许显示，例如 `confirmationKeys: { "todo.move": ["notifyAttendees"] }`。否则 Bridge 拒绝生成确认请求。可信界面要把这些字段翻译为实际后果，例如“改到周五并通知参会人”。不要把私密标识加入白名单。确认时会复核完整参数，校验结果发生变化就要重新发起操作。
 
 ```tsx
 const pending = bridge.pendingConfirmation

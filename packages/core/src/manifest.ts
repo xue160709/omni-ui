@@ -1,3 +1,4 @@
+import { needsConfirmation } from "./confirmation"
 import { redactInteractionState, redactObjectState, redactText } from "./redaction"
 import type {
   ActionAttachTarget,
@@ -122,7 +123,7 @@ export function actionSpecToManifestAction(spec: RegisteredActionSpec): AppManif
     attachTo: spec.attachTo,
     executeScope: spec.executeScope,
     risk: spec.risk,
-    requiresConfirmation: spec.confirmation?.required ?? spec.requiresConfirmation,
+    requiresConfirmation: needsConfirmation(spec),
   }
 }
 

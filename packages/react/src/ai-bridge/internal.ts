@@ -1,4 +1,5 @@
 import {
+  needsConfirmation,
   actionMatchesObject,
   deepFreeze,
   extractOrdinal,
@@ -132,6 +133,8 @@ export type AiBridgeOptions = {
   paramHints?: Readonly<Record<string, unknown>>
   /** Default 80. The current focus and selection take priority. */
   maxObjects?: number
+  /** Explicitly authorize non-private schema defaults for the local confirmation UI. */
+  confirmationKeys?: Readonly<Record<string, readonly string[]>>
   /** Bound the lifetime of pending approvals. The runtime may set a shorter deadline. */
   confirmationTtlMs?: number
   onReceipt?: (receipt: AiBridgeReceipt) => void
@@ -270,7 +273,7 @@ export function isActiveOperationStatus(status: OperationStatus): boolean {
 function requiresBridgeConfirmation(spec: RegisteredActionSpec | undefined, options: AiBridgeOptions): boolean {
   return Boolean(
     spec &&
-      ((spec.confirmation?.required ?? spec.requiresConfirmation) ||
+      ((needsConfirmation(spec)) ||
         requiredConfirmationRisks(options).has(spec.risk ?? "medium"))
   )
 }
@@ -686,7 +689,7 @@ export function detectProposalAmbiguity(input: {
   // Match human-visible names, never unshared business IDs that may also occur in dates or amounts.
   if (labelMatch.maxLen > 0) {
     if (eligibleLabelMatches.length === 0)
-      return clarify("提议的目标与用户提到的对象名称不一致，请澄清。", [proposedRaw])
+      return { ambiguous: true, reason: "指定的对象当前无法执行此操作。", candidates: [] }
     if (labelMatch.matches.length === 1) {
       return eligibleLabelMatches[0].id === targetId
         ? { ambiguous: false }
@@ -899,7 +902,8 @@ export function receiptFromDispatchResult(input: {
   // known failure, cancellation or reconciliation with a late local success.
   if (
     operation &&
-    ((dispatch.status === "pending" && !isActiveOperationStatus(operation.status)) ||
+    (operation.version >= 0 || operation.status === "reconciling" ||
+      (dispatch.status === "pending" && !isActiveOperationStatus(operation.status)) ||
       (dispatch.status === "committed" && operation.status !== "succeeded") ||
       (dispatch.status === "noop" && operation.status !== "no_change"))
   ) {

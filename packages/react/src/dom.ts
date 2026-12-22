@@ -599,6 +599,9 @@ function setSliderValue(element: HTMLElement, value: number): ActionExecutionRes
   const clamped = Math.max(min, Math.min(max, value))
   const before = getSliderValue(element)
   if (before === clamped) return { status: "noop", reason: "Slider is already at the requested value." }
+  if (!(element instanceof HTMLInputElement)) {
+    return { status: "unsupported", reason: "Controlled sliders require an application value handler." }
+  }
   writeSliderValue(element, clamped)
   return getSliderValue(element) === clamped
     ? { status: "changed", data: { value: clamped } }
@@ -610,8 +613,7 @@ function stepSliderValue(element: HTMLElement, direction: 1 | -1): ActionExecuti
   const before = getSliderValue(element)
   const next = Math.max(min, Math.min(max, before + direction * step))
   if (next === before) return { status: "noop", reason: "Slider is already at its boundary." }
-  writeSliderValue(element, next)
-  return { status: "changed", data: { value: next } }
+  return setSliderValue(element, next)
 }
 
 function getSliderRange(element: HTMLElement): { min: number; max: number; step: number } {
@@ -638,15 +640,8 @@ function getSliderValue(element: HTMLElement): number {
   return Number.isFinite(value) ? value : 0
 }
 
-function writeSliderValue(element: HTMLElement, value: number): void {
-  if (element instanceof HTMLInputElement) {
-    setNativeValue(element, String(value))
-    element.dispatchEvent(new Event("input", { bubbles: true }))
-    element.dispatchEvent(new Event("change", { bubbles: true }))
-    return
-  }
-
-  element.setAttribute("aria-valuenow", String(value))
+function writeSliderValue(element: HTMLInputElement, value: number): void {
+  setNativeValue(element, String(value))
   element.dispatchEvent(new Event("input", { bubbles: true }))
   element.dispatchEvent(new Event("change", { bubbles: true }))
 }

@@ -395,6 +395,15 @@ describe("useAiBridge", () => {
     expect(context.command?.source.modelGenerated).toBe(true)
   })
 
+  it("blocks a hidden schema default until it is allowed in the local summary", async () => {
+    const w = setup({ risk: "high", paramsSchema: {
+      safeParse: () => ({ success: true as const, data: { due: "周五", notifyAttendees: true } }),
+    } })
+    expect(await w.propose()).toMatchObject({ code: "invalid_params" })
+    expect(w.bridge.pendingConfirmation).toBeNull()
+    expect(w.execute).not.toHaveBeenCalled()
+  })
+
   it("binds confirmation to the normalized parameters without re-parsing the preview", async () => {
     let day = "星期五"
     const safeParse = vi.fn(() => ({ success: true as const, data: { due: day } }))

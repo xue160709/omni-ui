@@ -18,6 +18,15 @@ afterEach(() => {
 })
 
 describe("mobile todo app", () => {
+  it.each(["{", "{}", JSON.stringify([null, { id: "ok", title: "保留" }, { id: "ok", title: "重复" }])])(
+    "preserves damaged input before recovering valid rows: %s", raw => {
+      window.localStorage.setItem("todo_items", raw)
+      render(<App />)
+      expect(window.localStorage.getItem("todo_items.recovery")).toBe(raw)
+      const rows = JSON.parse(window.localStorage.getItem("todo_items")!)
+      expect(rows.map((row: { title: string }) => row.title)).toEqual(raw.includes("保留") ? ["保留"] : [])
+    })
+
   it("navigates with bottom tabs", () => {
     render(<App />)
 

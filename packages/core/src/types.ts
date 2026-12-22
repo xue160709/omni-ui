@@ -297,6 +297,10 @@ export type RegisteredActionSpec<TAction extends ActionPayload = ActionPayload> 
   }
 
 export type InteractionSnapshot = {
+  /** Provider-local revision of visible targets, order and selection. */
+  voiceRevision?: number
+  voiceChangedAt?: number
+  voiceOriginRequired?: boolean
   snapshotId: string
   stateVersion: number
   contextHash: string

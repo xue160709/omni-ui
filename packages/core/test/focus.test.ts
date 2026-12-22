@@ -7,6 +7,28 @@ import {
 } from "../src/advanced"
 
 describe("unified focus reducer", () => {
+  it.each([undefined, "button"])("keeps the blur watermark after focus moves to %s", target => {
+    const snapshot = createInteractionSnapshot({ stateVersion: 1, contextEpoch: 2, visibleObjects: [
+      { id: "a", role: "textbox", type: "raw" }, { id: "button", role: "button", type: "raw" },
+    ] })
+    let f = createUnifiedFocus()
+    function send(sequence: number, timestamp: number, id?: string, epoch = 2) {
+      f = reduceFocusEvent(f, { id: String(sequence), sequence, timestamp, target: id, contextEpoch: epoch,
+        type: id ? "gui.focus.changed" : "gui.focus.cleared", modality: "gui",
+        baseStateVersion: 1, snapshotId: snapshot.snapshotId }, { ...snapshot, contextEpoch: epoch })
+    }
+    send(1, 100, "a")
+    send(3, 300, target)
+    send(2, 200, "a")
+    send(2, 300, "a")
+    expect(f.inputFocus).toBeUndefined()
+    send(4, 300, "a")
+    expect(f.inputFocus?.objectId).toBe("a")
+    send(5, 400)
+    send(1, 10, "a", 3)
+    expect(f.inputFocus?.objectId).toBe("a")
+  })
+
   it("uses business objects for semantic focus and keeps input focus separate", () => {
     let focus = createUnifiedFocus()
     const snapshot = createInteractionSnapshot({

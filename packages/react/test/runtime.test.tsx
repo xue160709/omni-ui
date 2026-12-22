@@ -3127,10 +3127,29 @@ describe("MultimodalProvider", () => {
     })
   })
 
+  it("retains old batch receipts without flashing feedback on a reused row after navigation", async () => {
+    const execution = createDeferred<{ status: "changed" }>()
+    const onBatchReceipt = vi.fn()
+    const page = (id: string) => (
+      <MultimodalProvider onBatchReceipt={onBatchReceipt}>
+        <MultimodalPage id={id} title={id}><BatchCancellationHarness execution={execution} /></MultimodalPage>
+      </MultimodalProvider>
+    )
+    const view = render(page("home"))
+    fireEvent.click(screen.getByRole("button", { name: "start batch execution" }))
+    await waitFor(() => expect(screen.getByTestId("batch-cancel-summary").textContent).toBe("started"))
+    view.rerender(page("other"))
+    execution.resolve({ status: "changed" })
+    await waitFor(() => expect(onBatchReceipt).toHaveBeenCalledOnce())
+    expect(onBatchReceipt.mock.calls[0][0].items.map((i: { status: string }) => i.status)).toEqual(["committed", "rejected"])
+    expect(screen.getByTestId("batch-target").dataset.mmFeedback).toBeUndefined()
+  })
+
   it("does not publish batch results or feedback after the turn is cancelled", async () => {
     const execution = createDeferred<{ status: "changed" }>()
+    const onBatchReceipt = vi.fn()
     render(
-      <MultimodalProvider>
+      <MultimodalProvider onBatchReceipt={onBatchReceipt}>
         <BatchCancellationHarness execution={execution} />
       </MultimodalProvider>
     )
@@ -3151,6 +3170,8 @@ describe("MultimodalProvider", () => {
         "done:true:cancelled:none"
       )
     })
+    expect(onBatchReceipt).toHaveBeenCalledOnce()
+    expect(onBatchReceipt.mock.calls[0][0].items[0].status).toBe("committed")
   })
 
   it("waits for postcondition verification against refreshed snapshots", async () => {

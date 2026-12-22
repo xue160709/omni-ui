@@ -1,3 +1,4 @@
+import { needsConfirmation } from "./confirmation"
 import type {
   ActionContext,
   ActionPayload,
@@ -166,7 +167,7 @@ export function validateActionRequest(
     }
   }
 
-  if (spec.requiresConfirmation && context.confirmedActionId !== context.actionId) {
+  if (needsConfirmation(spec) && context.confirmedActionId !== context.actionId) {
     return {
       ok: false,
       code: "confirmation_required",

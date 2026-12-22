@@ -1,4 +1,10 @@
 import type { CommandEnvelope, ConfirmationGrant } from "./command"
+import type { DomainActionSpec } from "./types"
+
+export function needsConfirmation(spec?: Pick<DomainActionSpec, "risk" | "confirmation" | "requiresConfirmation">) {
+  return spec?.risk === "high" || spec?.risk === "medium" ||
+    (spec?.confirmation?.required ?? spec?.requiresConfirmation)
+}
 
 export type CreateConfirmationGrantOptions = {
   grantId?: string

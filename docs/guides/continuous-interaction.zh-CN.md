@@ -96,3 +96,12 @@ function useTodoChat(todos: EditableTodo[]) {
 自动化用例覆盖[任务与异步回执](../../packages/core/test/continuous.test.ts)、[React 交互](../../packages/react/test/continuous.test.tsx)和[待办场景](../../apps/demo-todo/src/continuous.test.tsx)。运行 `npm test`、`node scripts/replay-fusion-scenarios.mjs` 和 `npm run verify:release` 可分别复验工作区、融合场景及打包消费。
 
 待办可撤销的字段为日期、优先级、完成状态。日期沿用应用的今天、明天、本周和星期标签。新增、删除与清空的反向操作由待办应用实现。其他应用的批量提交原子性由业务执行器提供。外部云模型和远端服务的取消、查询能力需要在对应环境另行验证。
+
+## 0.3.0 接入变化
+
+- 声音开始时，`useVoiceAdapter` 记录可见对象、顺序、选区和输入焦点的版本。持续收音的适配器可在每句开始时调用 `start` 收到的 `onSpeechStart`。正常停止仍接受最后一句。取消时中止信号，并在适配器内部隔离旧识别器，避免把旧事件发给新订阅者。
+- 直接使用 `submitVoice` 或 `tasks.submit` 时，在发声开始保存 `api.getSnapshot().voiceRevision`，随输入传回。也可传与 `Date.now()` 同时基的 `startedAt`。切页后若只有终稿，且缺少可核对的来源，需重新选择。切换租户时应重建 Provider 和账本。
+- 中高风险动作都要确认。连续任务中的高风险动作要用文字或可信按钮确认。其他允许语音确认的任务要求发起和批准具有相同的非空 `sessionId`。提供 `stopPlayback` 后，“停”只停播，“取消操作”才请求取消业务。
+- 异步成功回执的 `fieldVersion` 是这笔写入生成的字段版本。`version` 只给回执排序。比如接收 `ledger.receive(id, { status: "succeeded", version: 7, fieldVersion: "rev-42" })` 时，只有当前字段也在 `rev-42`、值符合计划且版本确实变化，才记录撤销。缺少归属证据仍可显示成功。服务端写入和撤销都需比较预期版本。
+- 启用存储时，账本按 scope 保留最近 100 条终态，供离页期间结算的任务重开核对。超出窗口或存储丢失时，需用原请求号向业务端核实。共享存储可发现已写入的锁。真正并发的多窗口写入仍要由服务端保证原子性和幂等。
+- 在 Provider 配置 `onBatchReceipt={batch => log(batch.items)}`，其中 `log` 为宿主的开发日志函数。开发者可按 `commandId`、`requestId` 和 `status` 核对已提交、取消及拒绝项。回调不含执行器的原始 data。请勿将上一页的回执用作当前页成功提示。

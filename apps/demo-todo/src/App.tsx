@@ -1798,6 +1798,7 @@ function FloatingChatbot(props: {
   const api = useInteractionApi()
   const [selectedId, selectTodo] = React.useState("")
   const speechDraft = React.useRef<VoiceInput | undefined>(undefined)
+  const speechOrigin = React.useRef<number | undefined>(undefined)
   const history = React.useContext(HistoryContext)
   const tasks = useContinuousInteraction(todoContinuity(() => props.todos, canUseChat, plan => {
     const token = crypto.randomUUID()
@@ -2011,7 +2012,7 @@ function FloatingChatbot(props: {
             setIsListening(false)
             return
           }
-          speechDraft.current = input
+          speechDraft.current = { ...input, voiceRevision: speechOrigin.current }
           conversation.setDraft((current) => (current ? `${current} ${transcript}` : transcript))
         }
         setIsListening(false)
@@ -2030,6 +2031,7 @@ function FloatingChatbot(props: {
     const signal = AbortSignal.any([panel.signal, controller.signal])
     setIsListening(true)
     try {
+      const voiceRevision = api.getSnapshot().voiceRevision
       const blob = file ?? await recordSpeech(signal, finish => setFinishRecording(() => finish))
       signal.throwIfAborted()
       setFinishRecording(undefined)
@@ -2038,7 +2040,7 @@ function FloatingChatbot(props: {
       const active = latestConversation.current
       if (active.status === "sending" && taskControl(text)?.kind === "cancel") active.interrupt()
       else {
-        speechDraft.current = { kind: "final", sessionId: crypto.randomUUID(), receivedAt: Date.now(), text }
+        speechDraft.current = { kind: "final", voiceRevision, sessionId: crypto.randomUUID(), receivedAt: Date.now(), text }
         active.setDraft(current => current ? current + " " + text : text)
       }
     } catch (error) {
@@ -2068,6 +2070,7 @@ function FloatingChatbot(props: {
     setIsListening(true)
     try {
       listeningSession.current = new AbortController()
+      speechOrigin.current = api.getSnapshot().voiceRevision
       speechAdapter.start({ signal: AbortSignal.any([signal, listeningSession.current.signal]) })
       inputRef.current?.focus()
     } catch {
@@ -2632,23 +2635,29 @@ function useStoredTodos(): [Todo[], React.Dispatch<React.SetStateAction<Todo[]>>
 }
 
 function readStoredTodos(): Todo[] {
-  const raw = window.localStorage.getItem(todoStorageKey)
-  if (!raw) return cloneInitialTodos()
-
   try {
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return cloneInitialTodos()
-
-    return parsed
-      .map(normalizeStoredTodo)
-      .filter((todo): todo is Todo => Boolean(todo))
+    const raw = window.localStorage.getItem(todoStorageKey)
+    if (raw === null) return cloneInitialTodos()
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const seen = new Set<string>()
+    return parsed.map(normalizeStoredTodo).filter((todo): todo is Todo => {
+      if (!todo || seen.has(todo.id)) return false
+      seen.add(todo.id)
+      return true
+    })
   } catch {
-    return cloneInitialTodos()
+    return []
   }
 }
 
 function writeStoredTodos(todos: Todo[]): void {
   try {
+    const raw = window.localStorage.getItem(todoStorageKey)
+    if (raw !== null && raw !== JSON.stringify(readStoredTodos())) {
+      // Preserve malformed input before the first normalized write, including on mount.
+      window.localStorage.setItem(todoStorageKey + ".recovery", raw)
+    }
     window.localStorage.setItem(todoStorageKey, JSON.stringify(todos))
   } catch {
     // Keep the app usable in memory if localStorage is unavailable or full.
@@ -2663,7 +2672,7 @@ function normalizeStoredTodo(value: unknown): Todo | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
 
   const record = value as Record<string, unknown>
-  if (typeof record.id !== "string" || typeof record.title !== "string") return undefined
+  if (typeof record.id !== "string" || !record.id.trim() || typeof record.title !== "string" || !record.title.trim()) return undefined
   const projectId =
     typeof record.projectId === "string" && isKnownProjectId(record.projectId)
       ? record.projectId

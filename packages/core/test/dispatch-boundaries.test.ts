@@ -26,6 +26,22 @@ function prepare(overrides: Partial<RegisteredActionSpec> = {}, params = {}) {
 }
 
 describe("execution boundaries", () => {
+  it("refuses a stale policy switch during asynchronous authorization", async () => {
+    let live: InteractionSnapshot
+    const { snapshot, command, execute } = prepare({
+      stalePolicy: { mode: "revalidate", stateKeys: ["checked"] },
+      authorize: async () => {
+        await Promise.resolve()
+        live = { ...snapshot, actionSpecs: { update: { ...snapshot.actionSpecs.update, stalePolicy: { mode: "strict" } } } }
+        return true
+      },
+    })
+    live = snapshot
+    expect((await dispatchCommand(snapshot, command, { getSnapshot: () => live })).validation)
+      .toMatchObject({ ok: false, code: "policy_denied" })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it("delivers the same serialized schema output with and without an approval", async () => {
     const date = new Date("2026-01-02T00:00:00Z")
     const { snapshot, command, execute } = prepare({

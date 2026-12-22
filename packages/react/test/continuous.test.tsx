@@ -65,6 +65,44 @@ function canvas(options: {
 }
 
 describe("continuous runtime", () => {
+  it.each([undefined, 1])("does not claim a later collaborator version for receipt %s", async fieldVersion => {
+    const c = canvas({ pending: true })
+    await c.say("向右")
+    const op = c.ledger.pending()[0]
+    c.set(10)
+    c.set(30)
+    c.set(10)
+    act(() => { c.ledger.receive(op.requestId, { status: "succeeded", version: 3, fieldVersion }) })
+    expect(c.control.session.canUndo).toBe(false)
+    await c.say("撤销")
+    expect(c.execute).toHaveBeenCalledOnce()
+  })
+
+  it("settles a recovered plan from the stored receipt without a second write", async () => {
+    const scope = "recovered"
+    const storage = window.sessionStorage
+    const options = { scope, storage, validate: () => true, read: () => ({ value: 0, version: 1 }) }
+    const { TaskSession } = await import("@xue160709/omni-ui-core/advanced")
+    const previous = new TaskSession(options)
+    const step = previous.step({ kind: "new", draft: { entityId: "a", field: "x", value: 10 } })
+    if (step.kind !== "dispatch") throw Error("Missing plan")
+    const original = new OperationLedger(options)
+    const op = original.begin({ actionId: "move", resource: "a", commandId: "c", turnId: step.plan.turnId })!
+    previous.track(op.requestId, step.plan)
+    original.receive(op.requestId, { version: 1, status: "failed" })
+    const ledger = new OperationLedger(options)
+    const onSettled = vi.fn()
+    const resolve = vi.fn()
+    function Page() {
+      useContinuousInteraction({ ...options, onSettled, resolve, interpret: () => undefined,
+        describe: () => "", question: () => "" })
+      return null
+    }
+    render(<MultimodalProvider operations={ledger}><Page /></MultimodalProvider>)
+    expect(onSettled).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }), false)
+    expect(new TaskSession(options).pendingPlans).toHaveLength(0)
+    expect(resolve).not.toHaveBeenCalled()
+  })
   it("reads the latest committed React state when a delayed action finishes", async () => {
     let control!: ReturnType<typeof useContinuousInteraction>
     let finish!: () => void
@@ -153,8 +191,8 @@ describe("continuous runtime", () => {
     expect(c.execute).toHaveBeenCalledTimes(1)
     c.set(10)
     act(() => {
-      c.ledger.receive(id, { status: "succeeded", version: 1 })
-      c.ledger.receive(id, { status: "succeeded", version: 1 })
+      c.ledger.receive(id, { status: "succeeded", version: 1, fieldVersion: 1 })
+      c.ledger.receive(id, { status: "succeeded", version: 1, fieldVersion: 1 })
     })
     expect(c.onSettled).toHaveBeenCalledTimes(1)
     expect(c.control.session.canUndo).toBe(true)

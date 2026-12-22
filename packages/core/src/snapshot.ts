@@ -1,3 +1,4 @@
+import { needsConfirmation } from "./confirmation"
 import { attachDomainActions } from "./action-registry"
 import { createUnifiedFocus, deriveActiveContext, projectLegacyFocus, type UnifiedFocus } from "./focus"
 import {
@@ -233,7 +234,7 @@ export function createLlmSnapshotContext(
       attachTo: spec.attachTo,
       executeScope: spec.executeScope,
       risk: spec.risk,
-      requiresConfirmation: spec.requiresConfirmation,
+      requiresConfirmation: needsConfirmation(spec),
     })),
     manifest: projected.manifest,
   }

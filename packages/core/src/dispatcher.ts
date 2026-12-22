@@ -1,5 +1,5 @@
 import { actionMatchesObject } from "./action-registry"
-import { confirmationGrantMatchesCommand } from "./confirmation"
+import { confirmationGrantMatchesCommand, needsConfirmation } from "./confirmation"
 import {
   cloneSerializableCommandParams,
   createDecisionBinding,
@@ -181,6 +181,22 @@ export async function dispatchCommand(
   }
 
   let requestId: string | undefined
+  // A pushed terminal receipt can beat the executor (including its catch path).
+  const reconcile = (result: DispatchResult): DispatchResult => {
+    const op = requestId && options.operations?.get(requestId)
+    if (!op) return result
+    const base = { commandId: command.commandId, turnId: command.turnId, targetId: command.targetId,
+      actionId: command.actionId, requestId }
+    if (op.status === "reconciling") return { ...base, ok: true, status: "pending" }
+    if (op.version < 0 || op.status === "running" || op.status === "in_flight") return result
+    if (op.status === "succeeded") return { ...base, ok: true, status: "committed",
+      execution: { status: "changed", effectId: op.effectId } }
+    if (op.status === "partial") return { ...base, ok: false, status: "unverified",
+      error: { code: "partial_effect", message: "操作仅部分完成，结果尚未完全核实。" } }
+    if (op.status === "no_change") return { ...base, ok: true, status: "noop" }
+    return { ...base, ok: false, status: op.status === "cancelled" ? "cancelled" : "failed",
+      error: { code: "operation_" + op.status, message: op.status === "cancelled" ? "操作已取消。" : "操作执行失败。" } }
+  }
   const resource = target.entity ? JSON.stringify([target.entity.type, target.entity.id]) : target.id
   try {
     const runExecution = async () => {
@@ -240,14 +256,14 @@ export async function dispatchCommand(
           verification,
         })
         if (requestId) {
-          if (verification.ok) options.operations?.finish(requestId, { status: "changed", effectId: normalizedExecution.effectId })
+          if (verification.ok && normalizedExecution.status === "changed") options.operations?.finish(requestId, { status: "changed", effectId: normalizedExecution.effectId })
           else options.operations?.uncertain(requestId)
         }
-        return applyVerificationToDispatchResult(result, verification)
+        return reconcile(applyVerificationToDispatchResult(result, verification))
       }
 
       if (requestId && normalizedExecution.status !== "pending") options.operations?.finish(requestId, normalizedExecution)
-      return result
+      return reconcile(result)
     }
     if (options.operations?.locked(resource)) return createRejectedResult(command, {
       ok: false, code: "conflict_locked", reason: "该对象的上一次操作仍需核实",
@@ -266,7 +282,7 @@ export async function dispatchCommand(
   } catch (error) {
     if (requestId) options.operations?.uncertain(requestId)
     emitPhase(options, { phase: "execution", state: "failed", at: Date.now() })
-    return {
+    return reconcile({
       ...(requestId ? { requestId } : {}),
       ok: false,
       status: "failed",
@@ -279,7 +295,7 @@ export async function dispatchCommand(
         message: error instanceof Error ? error.message : "Action execution failed.",
         cause: error,
       },
-    }
+    })
   }
 }
 
@@ -456,7 +472,7 @@ async function validateCommandContent(
   }
   onParsed?.(params)
 
-  const requiresConfirmation = spec.confirmation?.required ?? spec.requiresConfirmation
+  const requiresConfirmation = needsConfirmation(spec)
   if (requiresConfirmation) {
     if (command.anchor.focusRevision !== snapshot.focusRevision) {
       return {
@@ -464,6 +480,9 @@ async function validateCommandContent(
         code: "focus_changed",
         reason: "焦点或选择已变化，请重新确认操作目标",
       }
+    }
+    if (spec.risk === "high" && options.confirmation?.confirmedBy === "voice") {
+      return { ok: false, code: "policy_denied", reason: "高风险操作需要通过文字或按钮确认。" }
     }
     const confirmationValidation = validateConfirmationGrant(options.confirmation, command, spec.confirmation?.expiresInMs)
     if (!confirmationValidation.ok) return confirmationValidation
@@ -719,7 +738,7 @@ export function validateBeforeExecution(
 ): ValidationResult {
   const current = options.getSnapshot?.() ?? snapshot
   const spec = command.kind === "domain" ? snapshot.actionSpecs[command.actionId] : undefined
-  if (spec?.confirmation?.required ?? spec?.requiresConfirmation) {
+  if (needsConfirmation(spec)) {
     const grant = validateConfirmationGrant(options.confirmation, command, spec?.confirmation?.expiresInMs)
     if (!grant.ok) return grant
   }
@@ -747,10 +766,11 @@ export function validateBeforeExecution(
     // A stable executor can outlive a change in permissions while authorization is pending.
     if ((command.source.modelGenerated && live.modelCallable !== true) ||
         (command.source.modality === "voice" && live.voiceCallable === false) ||
-        live.risk !== spec.risk) {
+        live.risk !== spec.risk ||
+        stableStringify(live.stalePolicy ?? null) !== stableStringify(spec.stalePolicy ?? null)) {
       return { ok: false, code: "policy_denied", reason: "操作权限或风险已变化，请重新发起操作。" }
     }
-    if (live.confirmation?.required ?? live.requiresConfirmation) {
+    if (needsConfirmation(live)) {
       if (!options.confirmation) {
         return { ok: false, code: "policy_denied", reason: "该操作现在需要确认，请重新发起操作。" }
       }

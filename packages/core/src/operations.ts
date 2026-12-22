@@ -12,11 +12,13 @@ export interface OperationRecord {
   status: OperationStatus
   operationId?: string
   effectId?: string
+  /** Field version assigned by this write, independent of receipt sequence. */
+  fieldVersion?: string | number
   cancelRequestedAt?: number
   version: number
 }
 
-export type OperationReceipt = Pick<OperationRecord, "version" | "status" | "effectId" | "operationId">
+export type OperationReceipt = Pick<OperationRecord, "version" | "status" | "effectId" | "operationId" | "fieldVersion">
 export type InteractionStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">
 export interface OperationOptions {
   /** A stable tenant, principal and workspace combination. Never reuse across accounts. */
@@ -36,9 +38,15 @@ export function interactionId(): string {
 const active = new Set<OperationStatus>(["in_flight", "running", "reconciling"])
 const known = new Set([...active, "succeeded", "cancelled", "failed", "no_change", "partial"])
 
-/** Application-owned. A completed Turn may still have outstanding requests. */
+function validRecord(row: OperationRecord) {
+  return row && known.has(row.status) && Number.isSafeInteger(row.version) &&
+    [row.requestId, row.commandId, row.turnId, row.actionId, row.resource].every(x => typeof x === "string" && x)
+}
+
+/** Application-owned. Storage refresh cannot replace a server-side atomic lock. */
 export class OperationLedger {
   private readonly records = new Map<string, Readonly<OperationRecord>>()
+  private readonly terminal = new Map<string, Readonly<OperationRecord>>()
   private readonly listeners = new Set<() => void>()
   private readonly key: string
   private readonly cancelling = new Set<string>()
@@ -47,16 +55,14 @@ export class OperationLedger {
   constructor(private readonly options: OperationOptions) {
     if (!options.scope.trim()) throw new Error("Operation scope is required")
     this.key = "omni.operations.v1." + options.scope
-    try {
-      const rows: OperationRecord[] = JSON.parse(options.storage?.getItem(this.key) ?? "[]")
-      if (!Array.isArray(rows)) return
-      for (const row of rows) {
-        if (row && active.has(row.status) && Number.isSafeInteger(row.version) &&
-            [row.requestId, row.commandId, row.turnId, row.actionId, row.resource].every(x => typeof x === "string" && x)) {
-          this.records.set(row.requestId, Object.freeze({ ...row, status: "reconciling" }))
-        }
+    for (const row of this.storedRows(this.key + ".terminal").slice(-100)) {
+      if (!active.has(row.status)) this.terminal.set(row.requestId, Object.freeze(row))
+    }
+    for (const row of this.storedRows(this.key)) {
+      if (active.has(row.status) && !this.terminal.has(row.requestId)) {
+        this.records.set(row.requestId, Object.freeze({ ...row, status: "reconciling" }))
       }
-    } catch (error) { options.onStorageError?.(error) }
+    }
   }
 
   subscribe = (listener: () => void) => {
@@ -64,16 +70,39 @@ export class OperationLedger {
     return () => { this.listeners.delete(listener) }
   }
   get = (requestId: string) => this.records.get(requestId)
+  settledReceipt = (requestId: string) => this.terminal.get(requestId)
   list = () => Array.from(this.records.values())
   pending = () => this.list().filter(op => active.has(op.status))
   locked = (resource: string) => this.pending().some(op => op.resource === resource)
+
+  private storedRows(key: string): OperationRecord[] {
+    try {
+      const rows = JSON.parse(this.options.storage?.getItem(key) ?? "[]")
+      return Array.isArray(rows) ? rows.filter(validRecord) : []
+    } catch (error) { this.options.onStorageError?.(error); return [] }
+  }
 
   private save(row: OperationRecord) {
     this.records.set(row.requestId, Object.freeze(row))
     const settled = this.list().filter(op => !active.has(op.status))
     for (const old of settled.slice(0, -100)) this.records.delete(old.requestId)
     try {
-      this.options.storage?.setItem(this.key, JSON.stringify(this.pending()))
+      const terminalKey = this.key + ".terminal"
+      for (const saved of this.storedRows(terminalKey)) {
+        if (!active.has(saved.status)) this.terminal.set(saved.requestId, Object.freeze(saved))
+      }
+      if (!active.has(row.status)) this.terminal.set(row.requestId, row)
+      else this.terminal.delete(row.requestId)
+      for (const key of [...this.terminal.keys()].slice(0, -100)) this.terminal.delete(key)
+      if (this.options.storage) {
+        // Merge only the changed request. An older view must not resurrect a sibling's settled work.
+        const pending = this.storedRows(this.key).filter(op => active.has(op.status) &&
+          op.requestId !== row.requestId && !this.terminal.has(op.requestId))
+        if (active.has(row.status)) pending.push(row)
+        // Under quota pressure, preserve outstanding work before optional history.
+        this.options.storage.setItem(this.key, JSON.stringify(pending))
+        this.options.storage.setItem(terminalKey, JSON.stringify([...this.terminal.values()]))
+      }
     } catch (error) { this.options.onStorageError?.(error) }
     for (const listener of this.listeners) {
       try { listener() } catch { /* Observers cannot change execution outcomes. */ }
@@ -82,7 +111,8 @@ export class OperationLedger {
   }
 
   begin(input: Pick<OperationRecord, "commandId" | "turnId" | "actionId" | "resource">) {
-    if (this.locked(input.resource)) return undefined
+    if (this.locked(input.resource) || this.storedRows(this.key).some(op =>
+      active.has(op.status) && op.resource === input.resource)) return undefined
     return this.save({ ...input, requestId: interactionId(), status: "in_flight", version: -1 })
   }
 
@@ -111,7 +141,7 @@ export class OperationLedger {
       return false
     }
     this.arbitration.delete(requestId)
-    this.save({ ...op, version: receipt.version, status: receipt.status,
+    this.save({ ...op, version: receipt.version, status: receipt.status, fieldVersion: receipt.fieldVersion,
       operationId: receipt.operationId ?? op.operationId, effectId: receipt.effectId ?? op.effectId })
     return true
   }

@@ -261,3 +261,22 @@ describe("tracked operation boundaries", () => {
     expect(operations.list()).toHaveLength(101)
   })
 })
+
+it("recovers valid drafts and effects independently of corrupted rows", () => {
+  const { tasks, options, plan, apply } = setup()
+  apply(plan(update))
+  tasks.step({ kind: "new", draft: { ...field, entityId: "b" } })
+  tasks.step({ kind: "suspend" })
+  const key = "omni.tasks.v1." + options.scope
+  const saved = JSON.parse(options.storage.getItem(key)!)
+  saved.waiting = [null, {}, [1], ["bad", { change: {} }]]
+  saved.paused.unshift(null, { draft: {} })
+  saved.future = {}
+  saved.past.unshift({ change: {}, before: {}, after: {} })
+  options.storage.setItem(key, JSON.stringify(saved))
+  const restored = new TaskSession(options)
+  expect(restored.pendingPlans).toHaveLength(0)
+  expect(restored.suspended).toHaveLength(1)
+  expect(restored.canUndo).toBe(true)
+  expect(restored.canRedo).toBe(false)
+})

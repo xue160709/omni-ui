@@ -205,8 +205,13 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
     if (active.phase !== "open" && isCancellable(runtimeRef.current.getTurn(active.turnId)?.status)) {
       runtimeRef.current.cancelTurn(active.turnId, reason)
     }
-    if (mountedRef.current) setPendingConfirmation((cur) => (cur?.turnId === active.turnId ? null : cur))
-  }, [])
+    if (mountedRef.current) {
+      setPendingConfirmation((cur) => (cur?.turnId === active.turnId ? null : cur))
+      if (active.phase === "awaiting_confirmation" && ended !== "cancelled") {
+        failEnded(active.turnId, ended, active.action)
+      }
+    }
+  }, [failEnded])
 
   const trackOp = React.useCallback(
     (
@@ -452,6 +457,7 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
       }
 
       let submitResult: InteractionSubmitResult
+      let incompletePreview = false
       let preview: Record<string, unknown> | undefined
       try {
         turn.requestedApproval = policy.confirmationRequired
@@ -462,7 +468,9 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
             turn.confirmedParams = approved
             // Local keys stay private even if the model guessed their values.
             const keys = new Set(Object.keys(params))
+            for (const key of optionsRef.current.confirmationKeys?.[action] ?? []) keys.add(key)
             for (const key of boundKeys) keys.delete(key)
+            incompletePreview = Object.keys(approved).some(key => !keys.has(key) && !boundKeys.includes(key))
             preview = Object.fromEntries(Object.entries(approved).filter(([key]) => keys.has(key)))
           },
         })
@@ -516,6 +524,10 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
         if (!turn.confirmedParams) {
           runtimeRef.current.cancelTurn(turnId, "invalid_params")
           return reject("invalid_params", "无法核对确认参数，请重新发起操作。")
+        }
+        if (incompletePreview) {
+          runtimeRef.current.cancelTurn(turnId, "invalid_params")
+          return reject("invalid_params", "操作包含未展示的附加参数，请检查确认配置。")
         }
         const paramsSummary = toPlainRedactedRecord(preview)
         const pending: AiBridgePendingConfirmation = deepFreeze({
@@ -688,7 +700,7 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
     if (!entry || !currentLedger) return undefined
     const record = currentLedger.get(requestId)
     if (record)
-      return !entry.watching && entry.receipt && !isActiveOperationStatus(record.status)
+      return !entry.watching && entry.receipt?.operationStatus === record.status && entry.receipt.effectId === record.effectId && !isActiveOperationStatus(record.status)
         ? entry.receipt
         : receiptFromOperationRecord(record, entry.target)
     return entry.receipt

@@ -73,6 +73,7 @@ export function createWebSpeechAdapter(
   let restartTimer: number | undefined
   let abortCleanup: (() => void) | undefined
   let sessionId = ""
+  let onSpeechStart: (() => void) | undefined
 
   const getWindow = () => resolveSpeechWindow(options.window)
   const getRecognition = () => getSpeechRecognitionConstructor(getWindow())
@@ -104,6 +105,8 @@ export function createWebSpeechAdapter(
     let speechEnd: number | undefined
     let retryableError = false
     current.onspeechstart = () => {
+      if (recognition !== current || stopRequested) return
+      onSpeechStart?.()
       speechStart = Date.now()
       speechEnd = undefined
     }
@@ -187,6 +190,7 @@ export function createWebSpeechAdapter(
       stopRequested = false
       started = true
       restartAttempts = 0
+      onSpeechStart = startOptions.onSpeechStart
       sessionId = resolveSessionId(options.sessionId)
       if (startOptions.signal) {
         const signal = startOptions.signal

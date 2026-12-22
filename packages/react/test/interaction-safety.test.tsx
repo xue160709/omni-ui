@@ -56,6 +56,54 @@ function workspace(confirmationMs?: number, voiceCallable = true, callModel?: ()
 }
 
 describe("cross-modal continuity", () => {
+  it("invalidates an ordinal after rows reorder on the same page", async () => {
+    const w = workspace()
+    const revision = w.api.getSnapshot().voiceRevision
+    const first = screen.getByText("甲").parentElement!
+    const second = screen.getByText("乙").parentElement!
+    await act(async () => { first.before(second) })
+    expect(w.api.getSnapshot().voiceRevision).not.toBe(revision)
+    await act(async () => {
+      await w.api.submitVoice({ kind: "final", text: "完成第二个", receivedAt: Date.now(),
+        voiceRevision: revision, confidence: 1 })
+    })
+    expect(w.execute).not.toHaveBeenCalled()
+  })
+
+  it("rejects unanchored finals after navigation and accepts a new anchored utterance only once", async () => {
+    const w = workspace()
+    const before = w.api.getSnapshot().voiceRevision
+    w.navigate("other")
+    const input = { kind: "final" as const, text: "完成第二个", receivedAt: Date.now(), confidence: 1 }
+    await act(async () => {
+      await w.api.submitVoice({ ...input, sessionId: "old" })
+      await w.api.submitVoice({ ...input, sessionId: "earlier", voiceRevision: before })
+      expect(w.execute).not.toHaveBeenCalled()
+      const fresh = { ...input, sessionId: "fresh", voiceRevision: w.api.getSnapshot().voiceRevision }
+      await w.api.submitVoice(fresh)
+      await w.api.submitVoice(fresh)
+    })
+    expect(w.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("drops aborted callbacks after restart and accepts a normal stop's last transcript", async () => {
+    let receive!: (input: VoiceInput) => void
+    let voice!: ReturnType<typeof useVoiceAdapter>
+    const onInput = vi.fn()
+    const adapter = { start() {}, stop() {}, subscribe(fn: typeof receive) { receive = fn; return () => {} } }
+    function Test() { voice = useVoiceAdapter(adapter, { onInput, submitFinal: false }); return null }
+    render(<MultimodalProvider><Test /></MultimodalProvider>)
+    const controller = new AbortController()
+    await voice.start({ signal: controller.signal })
+    const old = receive
+    controller.abort()
+    await voice.start()
+    await voice.stop()
+    const input = { kind: "final" as const, text: "完成第二个", receivedAt: Date.now() }
+    await act(async () => { old(input); receive(input) })
+    expect(onInput).toHaveBeenCalledTimes(1)
+  })
+
   it("exposes actual model provenance to action parameter mapping before freezing", async () => {
     let api!: ReturnType<typeof useInteractionApi>
     const execute = vi.fn(() => ({ status: "changed" as const }))
