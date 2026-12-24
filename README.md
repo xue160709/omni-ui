@@ -1,5 +1,7 @@
 # OmniUI
 
+[Interface discovery without an SDK](skills/omniui/references/discovery.md) · [Local validation](docs/guides/interface-validation.zh-CN.md)
+
 [English](README.md) | [中文](README_CN.md)
 
 OmniUI lets existing React pages safely accept text, voice, and AI-assisted commands without replacing your UI kit or taking ownership of your business state.
@@ -67,7 +69,7 @@ For most React apps:
 npm install @xue160709/omni-ui-react@0.3.0
 ```
 
-AI Bridge requires version `0.2.0` or later. Upgrade any direct Core, React, and shadcn dependencies together.
+AI Bridge requires version `0.2.0` or later. Upgrade any direct Core and React dependencies together.
 
 Default styles are explicit:
 
@@ -81,13 +83,12 @@ The root `@xue160709/omni-ui-react` entry does not import CSS for you.
 
 - Most React apps: `@xue160709/omni-ui-react`
 - Framework-agnostic protocols, validation, command envelopes, resolver adapters, or server integration: `@xue160709/omni-ui-core`
-- Optional shadcn/ui source components and registry recipes: `@xue160709/omni-ui-shadcn`
 
-You do not need shadcn to use the OmniUI runtime. React apps usually do not install `@xue160709/omni-ui-core` directly because `@xue160709/omni-ui-react` depends on it and re-exports the common APIs.
+React apps usually do not install `@xue160709/omni-ui-core` directly because `@xue160709/omni-ui-react` depends on it and re-exports the common APIs.
 
 ## 5-Minute Local Command
 
-The first command needs no LLM API key, microphone permission, shadcn dependency, or server resolver.
+The first command needs no LLM API key, microphone permission, or server resolver.
 
 Import styles once in your app entry:
 
@@ -204,7 +205,7 @@ The same flow is kept as a build-checked example in [`examples/react-vite-minima
 - [Repository map and archived reviews](docs/README.md)
 - [External assistant](examples/react-ai-bridge/) and [standalone confirmation flow](examples/react-llm-confirmation/)
 - [`examples/react-vite-minimal`](examples/react-vite-minimal/) is the first integration path and does not require a model key.
-- [`apps/demo-todo`](apps/demo-todo/) exercises the richer demo app, optional registry output, and package-consumer checks.
+- [`apps/demo-todo`](apps/demo-todo/) exercises the richer demo app, and package-consumer checks.
 
 ## Documentation
 
@@ -229,6 +230,6 @@ npm run verify:release
 
 `npm run dev` starts the `apps/demo-todo` development server. In Settings, enter the API URL, model ID, and API key for SiliconFlow or another OpenAI Chat Completions compatible service. The demo stores these settings in the current browser.
 
-`npm run verify:release` runs typecheck, unit tests, builds, registry validation, the minimal example, and package-consumer tarball checks.
+`npm run verify:release` runs typecheck, unit tests, builds, interface checks, the minimal example, and package-consumer tarball checks.
 
 See the [package guide](packages/README.md) for contributor-oriented package details.

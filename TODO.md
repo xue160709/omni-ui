@@ -22,4 +22,17 @@
 
 - [ ] 检查跨平台构建、网络超时配置和其余入口的类型消费场景。
 
+## 现有软件的 AI 界面发现与操作（本地实现）
+
+[本地验收结果、命令与边界](docs/guides/interface-validation.zh-CN.md)。目标是让 AI 快速理解当前界面、跨页能力和授权范围内的真实数据，不生成 UI。见[端到端示例与验收映射](docs/guides/interface-examples.zh-CN.md)。
+
+- [x] <a id="if-01"></a>**IF-01 清理产品边界**。不保留旧版兼容层。移除 `packages/shadcn/`（含 registry）、`public/r/`、工作区残留和锁文件关联。逐项核对 apps、examples 的依赖与导入，若有专用控件，先用原生控件或通用 React 组件接替并保持交互。保留框架中立 Core、可选 React 和 AI Bridge。删根构建及验证链的 registry 步骤、Pages 工作流、打包和发布中的第三包逻辑，更新现行指南、架构图与 Skill。保留历史记录及 npm 已发布版本。验收 [EX-09](docs/guides/interface-examples.zh-CN.md#ex-09)。
+- [x] <a id="if-02"></a>**IF-02 定义开放格式**。标准独立于 OmniUI 品牌和 SDK。按[格式样例](docs/guides/interface-examples.zh-CN.md#format)规定版本、语义引用、批量模板、能力输入输出、后果和安全降级。默认用受限类 MDX，无 SDK 可生成和读取，不强制 JSON。验收 [EX-01](docs/guides/interface-examples.zh-CN.md#ex-01)、[EX-08](docs/guides/interface-examples.zh-CN.md#ex-08)。
+- [x] <a id="if-03"></a>**IF-03 生成和维护站点入口**。构建时从路由、源码、DOM/AX 与可用的 SDK 声明生成公开描述和全局摘要，自动维护 `llms.txt`。支持自定义基址、保留已有入口、增删改及版本一致性检查。验收 [EX-01](docs/guides/interface-examples.zh-CN.md#ex-01)、[EX-08](docs/guides/interface-examples.zh-CN.md#ex-08)。
+- [x] <a id="if-04"></a>**IF-04 实现发现与检索**。缓存含搜索能力的小型全局摘要，叠加当前页和目标的最少信息，只传变化。区分找功能和查业务记录，按意图、权限补取，落实[控件分级与退化](docs/guides/interface-examples.zh-CN.md#read)。验收 [EX-01](docs/guides/interface-examples.zh-CN.md#ex-01)、[EX-02](docs/guides/interface-examples.zh-CN.md#ex-02)、[EX-05](docs/guides/interface-examples.zh-CN.md#ex-05)、[EX-07](docs/guides/interface-examples.zh-CN.md#ex-07)。
+- [x] <a id="if-05"></a>**IF-05 绑定实时会话和业务结果**。用宿主适配器对接选择、语音和动作，复用可选 Bridge。授权与确认前后复核窗口、页面、对象版本和参数，处理失效、取消、重复与迟到回执。验收 [EX-03](docs/guides/interface-examples.zh-CN.md#ex-03)、[EX-04](docs/guides/interface-examples.zh-CN.md#ex-04)、[EX-05](docs/guides/interface-examples.zh-CN.md#ex-05)、[EX-06](docs/guides/interface-examples.zh-CN.md#ex-06)、[EX-07](docs/guides/interface-examples.zh-CN.md#ex-07)。
+- [x] <a id="if-06"></a>**IF-06 接入桌面**。随包分发同格式静态描述，通过本地授权 IPC 或 stdio MCP 只读发现，隔离应用版本、用户、窗口和会话，写入仍走宿主。验收 [EX-02](docs/guides/interface-examples.zh-CN.md#ex-02)、[EX-04](docs/guides/interface-examples.zh-CN.md#ex-04)。
+- [x] <a id="if-07"></a>**IF-07 交付一个可安装 Skill**。扩充 `skills/omniui/`，同一入口提供生成、消费、检查、增量更新脚本和格式参考、正反例。输出来源与冲突清单，推断不授予权限。将可重复生成、链接、隐私和漂移校验接入 CI。验收 [EX-07](docs/guides/interface-examples.zh-CN.md#ex-07)、[EX-08](docs/guides/interface-examples.zh-CN.md#ex-08)、[EX-09](docs/guides/interface-examples.zh-CN.md#ex-09)。
+- [x] <a id="if-08"></a>**IF-08 完成端到端验收**。按[全部九例及证据要求](docs/guides/interface-examples.zh-CN.md#cases)补齐夹具、故障注入与业务断言，分别记录模拟与真实链路，未跑项明确留空。不做格式或上下文方案对照实验。
+
 [仓库地图](docs/README.md) · [当前变更](CHANGELOG.md) · [历史清单](docs/archive/2026-07-04/TODO.md)

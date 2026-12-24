@@ -1,0 +1,13 @@
+{
+  "sources":["src/App.tsx","src/multimodal.config.ts"],
+  "public":[
+    {"kind":"Capability","id":"todos","label":"待办列表与筛选","page":"/todos","proof":{"reviewed":true,"sdk":"todo.filter"}},
+    {"kind":"Capability","id":"calendar","label":"日历","page":"/calendar","proof":{"reviewed":true}},
+    {"kind":"Capability","id":"projects","label":"项目","page":"/projects","proof":{"reviewed":true}},
+    {"kind":"Capability","id":"kanban","label":"看板","page":"/kanban","proof":{"reviewed":true}},
+    {"kind":"Capability","id":"analytics","label":"统计","page":"/analytics","proof":{"reviewed":true}},
+    {"kind":"Capability","id":"settings","label":"设置","page":"/settings","proof":{"reviewed":true}},
+    {"kind":"Template","id":"todo","page":"/todos","key":"任务 ID","selection":"按目标选择","proof":{"reviewed":true}},
+    {"kind":"Action","id":"todo.complete","ref":"todo","effect":"标记完成","confirm":"none","visibility":"conditional","proof":{"reviewed":true,"sdk":"todo.complete"}}
+  ]
+}

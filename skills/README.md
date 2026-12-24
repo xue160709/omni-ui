@@ -2,7 +2,7 @@
 
 [中文接入指令 · SKILL.md](omniui/SKILL.md) · [Codex 显示信息](omniui/agents/openai.yaml)
 
-让编程助手先找出现有页面的行标识、权限和更新函数，再接入 SDK。只有需要对接已有助手时才加入 AI Bridge。应用运行时无需加载这个目录。
+[生成、读取与校验界面描述](omniui/references/discovery.md)无需 SDK。需要操作时，让编程助手先找出现有页面的行标识、权限和更新函数，再接入 SDK。只有需要对接已有助手时才加入 AI Bridge。应用运行时无需加载这个目录。
 
 ## 在本仓库使用
 
@@ -18,4 +18,4 @@
 
 ## Using the skill elsewhere
 
-Copy the [omniui directory](omniui/) into the target repository as `.agents/skills/omniui/`. Open a new session in a compatible agent and try `$omniui Connect the selected order to my existing reschedule action and test stale selection.` The Skill is development guidance. The consuming app still needs the [React SDK](../packages/react/).
+Copy the [omniui directory](omniui/) into the target repository as `.agents/skills/omniui/`. Open a new session in a compatible agent and try `$omniui Connect the selected order to my existing reschedule action and test stale selection.` Discovery works without an SDK. React integration is optional.

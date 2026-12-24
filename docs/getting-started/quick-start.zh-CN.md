@@ -1,6 +1,6 @@
 # Quick Start：5 分钟本地命令
 
-这份教程与 [`examples/react-vite-minimal`](../../examples/react-vite-minimal/) 保持一致。首次接入不需要 LLM API Key、麦克风权限、shadcn/ui 或 server resolver。
+这份教程与 [`examples/react-vite-minimal`](../../examples/react-vite-minimal/) 保持一致。首次接入不需要 LLM API Key、麦克风权限或 server resolver。
 
 ## 1. 安装
 
@@ -182,5 +182,4 @@ function TodoList({ todos }: { todos: Array<{ id: string; title: string; complet
 
 - 需要 LLM 命令时，接入可选 [server resolver](../guides/server-resolver.md)。
 - 向模型发送 snapshot 前，阅读 [安全与模型密钥说明](../architecture/security.md)。
-- 想使用可编辑 shadcn 源码组件时，阅读 [shadcn guide](../guides/shadcn.md)。
 - 发布前阅读 [release process](../release.md)。

@@ -1,6 +1,6 @@
 # Quick Start
 
-This guide mirrors [`examples/react-vite-minimal`](../../examples/react-vite-minimal/). It runs a local text command without an LLM API key, microphone permission, shadcn/ui, or a server resolver.
+This guide mirrors [`examples/react-vite-minimal`](../../examples/react-vite-minimal/). It runs a local text command without an LLM API key, microphone permission, or a server resolver.
 
 ## 1. Install
 
@@ -182,5 +182,4 @@ Expected result:
 
 - Add an optional [server resolver](../guides/server-resolver.md) for LLM-backed commands.
 - Read the [security guide](../architecture/security.md) before sending snapshots to model providers.
-- Use the optional [shadcn guide](../guides/shadcn.md) if you want editable source components.
 - Review the [release process](../release.md) before publishing packages.

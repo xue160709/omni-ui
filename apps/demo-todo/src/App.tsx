@@ -334,11 +334,13 @@ const priorityLabels: Record<TodoPriority, string> = {
   high: "高优先级",
 }
 
-export function App() {
+type RouteAccess = (path: string) => boolean
+const publicRoute: RouteAccess = () => true
+export function App({ canNavigate = publicRoute }: { canNavigate?: RouteAccess } = {}) {
   const [operations] = React.useState(() => new OperationLedger({ scope: "demo-todo.local" }))
   return (
     <MultimodalProvider config={multimodalConfig} operations={operations}>
-      <AppRuntime />
+      <AppRuntime canNavigate={canNavigate} />
     </MultimodalProvider>
   )
 }
@@ -346,7 +348,7 @@ export function App() {
 type HistoryBridge = { pending?: { token: string; plan: TaskPlan }; record?: (effect: TaskEffect) => void }
 const HistoryContext = React.createContext<HistoryBridge>({})
 
-function AppRuntime() {
+function AppRuntime({ canNavigate }: { canNavigate: RouteAccess }) {
   const [history] = React.useState<HistoryBridge>(() => ({}))
   const [route, navigate, routeHistory] = useBrowserRoute()
   const [todos, setTodos] = useStoredTodos()
@@ -403,8 +405,8 @@ function AppRuntime() {
           ...createProjectStats(project.id, todos),
         },
       })),
-    ],
-    [route, todos]
+    ].filter(item => canNavigate(item.path)),
+    [route, todos, canNavigate]
   )
 
   const todoObjects = React.useMemo<InteractionObject[]>(
@@ -462,6 +464,7 @@ function AppRuntime() {
     namespace: "navigation",
     routes: navigationRoutes,
     execute: (nextRoute) => {
+      if (!canNavigate(pathForRoute(nextRoute))) throw new Error("无权打开此页面。")
       navigate(nextRoute)
     },
   })
@@ -1978,6 +1981,47 @@ function FloatingChatbot(props: {
       return `这个操作需要确认：${action.actionId}${target}。`
     },
   })
+  const listeningSession = React.useRef<AbortController | undefined>(undefined)
+  const navigationFinal = React.useRef<{ recording: AbortController; text: string } | undefined>(undefined)
+  const latestConversation = React.useRef(conversation)
+  latestConversation.current = conversation
+  // Only an exact, registered navigation command can bypass draft review.
+  // The SDK must independently resolve the same target and a local domain action.
+  const routeFinal = React.useCallback((input: VoiceInput) => {
+    const panel = panelSession.current
+    const recording = listeningSession.current
+    if (!recording || recording.signal.aborted) return false
+    // A single-shot recognizer can replay the same final at a second result index.
+    if (navigationFinal.current?.recording === recording) {
+      if (navigationFinal.current.text === input.text) return true
+      recording.abort()
+      return false
+    }
+    const active = latestConversation.current
+    const label = /^(?:打开|进入|回到|去)([^，。！？!?]+)[。！!]?$/.exec(input.text.trim())?.[1]?.trim()
+    if (!panel || !label || active.draft.trim() || active.status === "sending" || (input.confidence ?? 1) < .7) return false
+    const routes = api.getSnapshot().visibleObjects.filter(item =>
+      item.source === "registered_route" && (item.label === label || item.aliases?.includes(label)))
+    if (routes.length !== 1) return false
+    navigationFinal.current = { recording, text: input.text }
+    const obsolete = () => panel.signal.aborted || recording.signal.aborted || listeningSession.current !== recording
+    void (async () => {
+      const turn = await api.resolveVoice(input)
+      const cmd = turn.decision
+      if (obsolete() || turn.status !== "ready" || !cmd || cmd.primitiveAction ||
+          cmd.actionId !== "navigation.goto" || cmd.targetId !== routes[0].id || turn.hypotheses.find(h => h.id === cmd.hypothesisId)?.source !== "rule") {
+        if (turn.status === "ready") api.cancelTurn(turn.id)
+        return false
+      }
+      const result = await api.submitTurn(turn.id)
+      return result.status === "committed"
+    })().catch(() => false).then(ok => {
+      if (obsolete()) return
+      if (ok) props.onOpenChange(false)
+      else latestConversation.current.addMessage({role:"assistant",state:"error",content:"未打开页面，请检查权限或重试。"})
+    })
+    return true
+  }, [api, props.onOpenChange])
   const speechAdapter = React.useMemo(
     () =>
       createWebSpeechAdapter({
@@ -2012,21 +2056,21 @@ function FloatingChatbot(props: {
             setIsListening(false)
             return
           }
-          speechDraft.current = { ...input, voiceRevision: speechOrigin.current }
+          const final = { ...input, voiceRevision: speechOrigin.current }
+          if (routeFinal(final)) { setIsListening(false); return }
+          speechDraft.current = final
           conversation.setDraft((current) => (current ? `${current} ${transcript}` : transcript))
         }
         setIsListening(false)
       }),
-    [conversation.setDraft, conversation.interrupt, conversation.status, speechAdapter]
+    [conversation.setDraft, conversation.interrupt, conversation.status, speechAdapter, routeFinal]
   )
 
-  const listeningSession = React.useRef<AbortController | undefined>(undefined)
-  const latestConversation = React.useRef(conversation)
-  latestConversation.current = conversation
   async function localInput(file?: Blob) {
     const panel = panelSession.current
     if (!panel || isListening) return
     const controller = new AbortController()
+    listeningSession.current?.abort()
     listeningSession.current = controller
     const signal = AbortSignal.any([panel.signal, controller.signal])
     setIsListening(true)
@@ -2040,7 +2084,9 @@ function FloatingChatbot(props: {
       const active = latestConversation.current
       if (active.status === "sending" && taskControl(text)?.kind === "cancel") active.interrupt()
       else {
-        speechDraft.current = { kind: "final", voiceRevision, sessionId: crypto.randomUUID(), receivedAt: Date.now(), text }
+        const final: VoiceInput = { kind: "final", voiceRevision, sessionId: crypto.randomUUID(), receivedAt: Date.now(), text }
+        if (!file && routeFinal(final)) return
+        speechDraft.current = final
         active.setDraft(current => current ? current + " " + text : text)
       }
     } catch (error) {
@@ -2069,9 +2115,13 @@ function FloatingChatbot(props: {
 
     setIsListening(true)
     try {
+      listeningSession.current?.abort()
       listeningSession.current = new AbortController()
       speechOrigin.current = api.getSnapshot().voiceRevision
-      speechAdapter.start({ signal: AbortSignal.any([signal, listeningSession.current.signal]) })
+      speechAdapter.start({
+        signal: AbortSignal.any([signal, listeningSession.current.signal]),
+        onSpeechStart: () => { speechOrigin.current = api.getSnapshot().voiceRevision },
+      })
       inputRef.current?.focus()
     } catch {
       setIsListening(false)

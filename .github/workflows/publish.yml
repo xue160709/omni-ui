@@ -39,7 +39,7 @@ jobs:
           const version = require('./packages/core/package.json').version
           assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)
           if (process.env.REQUESTED) assert.equal(process.env.REQUESTED, version)
-          for (const name of ['core', 'react', 'shadcn']) {
+          for (const name of ['core', 'react']) {
             const pkg = require('./packages/' + name + '/package.json')
             assert.equal(pkg.name, '@xue160709/omni-ui-' + name)
             assert.equal(pkg.version, version)
@@ -56,14 +56,9 @@ jobs:
           npm run verify:release | tee "$RUNNER_TEMP/verify.log"
           mkdir "$RUNNER_TEMP/packages"
           packed=$(sed -n 's/^Verified release tarballs: //p' "$RUNNER_TEMP/verify.log")
-          if [[ -z "$packed" && ! -f scripts/pack-release.mjs ]]; then
-            # Legacy verification packs only core and React.
-            packed=/tmp/omni-ui-pack
-            npm pack --ignore-scripts --workspace packages/shadcn --pack-destination "$packed"
-          fi
-          [[ "$packed" == "$RUNNER_TEMP"/omni-ui-pack-* || "$packed" == /tmp/omni-ui-pack ]]
+          [[ "$packed" == "$RUNNER_TEMP"/omni-ui-pack-* ]]
           version=$(node -p 'require("./packages/core/package.json").version')
-          for name in core react shadcn; do
+          for name in core react; do
             cp "$packed/xue160709-omni-ui-$name-$version.tgz" "$RUNNER_TEMP/packages/"
           done
           node scripts/verify-package-consumer.mjs "$RUNNER_TEMP/packages"
@@ -120,7 +115,7 @@ jobs:
           }
           const queue = []
           // Preflight every package. Only identical previously published tarballs can be skipped.
-          for (const suffix of ['core', 'react', 'shadcn']) {
+          for (const suffix of ['core', 'react']) {
             const name = '@xue160709/omni-ui-' + suffix
             const file = './packages/xue160709-omni-ui-' + suffix + '-' + version + '.tgz'
             const manifest = JSON.parse(execFileSync('tar', ['-xOzf', file, 'package/package.json'], { encoding: 'utf8' }))

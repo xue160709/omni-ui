@@ -97,7 +97,19 @@ const BASE = {
 
 function TodoAiDemo({ model }: { model: string }) {
   const bridge = useAiBridge({ paramHints: { "todo.move": { due: ["周五", "周六"] } } })
-  const [todos, setTodos] = React.useState(INITIAL_TODOS)
+  const persistent = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("extended")
+  const [todos, setTodos] = React.useState<Todo[]>(() => {
+    if (!persistent) return INITIAL_TODOS
+    const stored = localStorage.getItem("bridge.todos")
+    if (stored) return JSON.parse(stored)
+    return [...INITIAL_TODOS, ...Array.from({ length: 18 }, (_, i) => ({
+      id: "extra-" + i, title: i === 0 ? "写周报" : "待办 " + (i + 3), due: "今天", archived: false,
+    }))]
+  })
+  const persist = (next: Todo[]) => {
+    if (persistent) localStorage.setItem("bridge.todos", JSON.stringify(next))
+    setTodos(next)
+  }
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const [draft, setDraft] = React.useState("")
   const [view, setView] = React.useState<{
@@ -139,7 +151,7 @@ function TodoAiDemo({ model }: { model: string }) {
           const due = action.due === "周五" || action.due === "周六" ? action.due : null
           if (!todo || !due || todo.archived) return { status: "rejected", reason: "该待办当前不可改期。" }
           if (todo.due === due) return { status: "noop", reason: `「${todo.title}」已是${due}，未变化。` }
-          setTodos((list) => list.map((t) => (t.id === todo.id ? { ...t, due } : t)))
+          persist(todos.map((t) => (t.id === todo.id ? { ...t, due } : t)))
           return { status: "changed", message: `已将「${todo.title}」改到${due}。` }
         },
       },
@@ -153,7 +165,7 @@ function TodoAiDemo({ model }: { model: string }) {
           const todo = findTodo(context.target.entity?.id)
           if (!todo) return { status: "rejected", reason: "未找到对应待办。" }
           if (todo.archived) return { status: "noop", reason: `「${todo.title}」已归档，未变化。` }
-          setTodos((list) => list.map((t) => (t.id === todo.id ? { ...t, archived: true } : t)))
+          persist(todos.map((t) => (t.id === todo.id ? { ...t, archived: true } : t)))
           return { status: "changed", message: `已归档「${todo.title}」。` }
         },
       },

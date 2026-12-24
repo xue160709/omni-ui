@@ -579,3 +579,15 @@ describe("cross-modal continuity", () => {
     expect(w.execute).not.toHaveBeenCalled()
   })
 })
+
+it("EX-01 discovers a plain button without an SDK registration", () => {
+  let api!: ReturnType<typeof useInteractionApi>
+  function OrdinaryPage() {
+    api = useInteractionApi()
+    return <button type="button">查看详情</button>
+  }
+  render(<MultimodalProvider><OrdinaryPage /></MultimodalProvider>)
+  const items = api.getSnapshot().visibleObjects.filter(item => item.label === "查看详情")
+  expect(items).toHaveLength(1)
+  expect(items[0].role).toBe("button")
+})

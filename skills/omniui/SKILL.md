@@ -1,9 +1,13 @@
 ---
 name: omniui
-description: 给已有 React 页面低改动接入 OmniUI SDK，或用 OmniUI AI Bridge 对接现有助手。适用于升级 OmniUI、排查语音误指、跨轮确认、异步回执和协作撤销。Use for OmniUI integration and migration in React.
+description: 为现有网站或桌面软件扫描并生成可读取的类 MDX 界面描述，维护 llms.txt、跨页搜索和实时授权。给已有 React 页面低改动接入 OmniUI SDK，或用 OmniUI AI Bridge 对接现有助手。适用于升级 OmniUI、排查语音误指、跨轮确认、异步回执和协作撤销。Use for OmniUI integration and migration in React.
 ---
 
 # OmniUI Skill
+
+## 不依赖 SDK 的界面发现
+
+从[生成、消费、检查和增量更新](references/discovery.md)开始，用同目录 scripts/cli.mjs 的 scan 建草案，按实际项目选择 source、capture、generate、read、update 和 check。公开描述与实时数据隔离。语义核对后才可生成，执行始终走宿主授权。已有 React 项目需要操作能力时再按下文接入。
 
 从用户指定的一条真实操作开始，例如点选一行后说“把这个改到周五”。先在目标项目中找到列表渲染、稳定 ID、现有业务函数、权限检查和测试。用已有状态和写入函数，避免引入第二套业务状态。说明哪些绑定可以从代码确定，哪些风险、写入字段或权限仍需业务方决定。未确定的写入动作保持关闭。
 
@@ -11,11 +15,11 @@ description: 给已有 React 页面低改动接入 OmniUI SDK，或用 OmniUI AI
 
 - 本地文本、语音或规则命令用 `@xue160709/omni-ui-react`。仅在需要跨轮补充、更正或恢复时评估 `useContinuousInteraction`。已有对话流程可保留。
 - 已有助手需要获取当前可操作对象、提交结构化提议时，检查已安装包是否导出 `@xue160709/omni-ui-react/ai-bridge`。从这里单独导入 `useAiBridge`。先核对目标项目锁文件、包 exports 和类型声明。不要假设发布版本已包含工作树里的功能。
-- 接入工作复用项目已有组件库和请求客户端。无需复制 Todo、安装 shadcn 或引入特定模型。只做审查时提供映射和缺口，保留工作树原状。
+- 接入工作复用项目已有组件库和请求客户端。无需复制 Todo 或引入特定模型。只做审查时提供映射和缺口，保留工作树原状。
 
 ## 版本与升级
 
-先查目标应用的依赖清单、锁文件、实际解析版本、导出入口和本地封装。区分 npm 成品、源码别名和仓库内复制的组件。升级时只调整项目已使用的包，按其依赖和 peer 范围匹配版本。0.3.0 的 React 精确依赖 Core 0.3.0，shadcn 要求 React SDK `^0.3.0`。保留现有包管理器和业务改动，不用源码别名掩盖安装失败。若项目保留旧版，按实际类型判断缺口，不直接使用新版字段。
+先查目标应用的依赖清单、锁文件、实际解析版本、导出入口和本地封装。区分 npm 成品、源码别名和仓库内复制的组件。升级时只调整项目已使用的包，按其依赖和 peer 范围匹配版本。0.3.0 的 React 精确依赖 Core 0.3.0。保留现有包管理器和业务改动，不用源码别名掩盖安装失败。若项目保留旧版，按实际类型判断缺口，不直接使用新版字段。
 
 ## 最小改动
 

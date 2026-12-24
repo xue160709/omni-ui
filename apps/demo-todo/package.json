@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build",
-    "build:package-consumer": "OMNIUI_PACKAGE_CONSUMER=1 vite build",
+    "build": "vite build && node ../../skills/omniui/scripts/cli.mjs generate interface.json dist",
+    "build:package-consumer": "OMNIUI_PACKAGE_CONSUMER=1 vite build && node ../../skills/omniui/scripts/cli.mjs generate interface.json dist",
     "dev": "vite --host 127.0.0.1",
     "test": "vitest run --passWithNoTests",
     "test:package-consumer": "OMNIUI_PACKAGE_CONSUMER=1 vitest run --passWithNoTests",

@@ -8,7 +8,6 @@ if (!packDir) throw new Error("Usage: node scripts/verify-package-consumer.mjs <
 const files = readdirSync(packDir)
 const corePack = files.find((file) => /^xue160709-omni-ui-core-.*\.tgz$/.test(file))
 const reactPack = files.find((file) => /^xue160709-omni-ui-react-.*\.tgz$/.test(file))
-const shadcnPack = files.find((file) => /^xue160709-omni-ui-shadcn-.*\.tgz$/.test(file))
 
 if (!corePack) throw new Error("Missing @xue160709/omni-ui-core tarball.")
 if (!reactPack) throw new Error("Missing @xue160709/omni-ui-react tarball.")
@@ -40,16 +39,6 @@ const react = assertTarball(join(packDir, reactPack), [
 if (react.dependencies?.[core.name] !== core.version || core.version !== react.version) {
   throw new Error("React must depend on the exact Core version being released")
 }
-if (shadcnPack) {
-  const registry = assertTarball(join(packDir, shadcnPack), [
-    "package/registry/registry.json",
-    "package/registry/new-york/provider.tsx",
-  ])
-  if (registry.version !== react.version || registry.peerDependencies?.[react.name] !== "^" + react.version) {
-    throw new Error("Registry peer range must start at the current React SDK release")
-  }
-}
-
 function assertTarball(tarball, expectedEntries) {
   const entries = execFileSync("tar", ["-tf", tarball], { encoding: "utf8" }).trim().split(/\r?\n/)
   for (const expected of expectedEntries) {
@@ -61,7 +50,6 @@ function assertTarball(tarball, expectedEntries) {
     encoding: "utf8",
   })
   const parsed = JSON.parse(packageJson)
-  if (parsed.name === "@xue160709/omni-ui-shadcn") return parsed
   if (!parsed.exports?.["."]) throw new Error(`${parsed.name} is missing root export`)
   for (const target of Object.values(parsed.exports).flatMap(value =>
     typeof value === "string" ? [value] : Object.values(value)

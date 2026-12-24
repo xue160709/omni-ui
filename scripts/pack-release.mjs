@@ -12,7 +12,7 @@ const options = {
   stdio: "inherit",
   env: { ...process.env, npm_config_cache: join(directory, "cache") },
 }
-const packages = ["core", "react", "shadcn"]
+const packages = ["core", "react"]
 const paths = []
 for (const name of packages) {
   const manifest = JSON.parse(readFileSync(`packages/${name}/package.json`, "utf8"))

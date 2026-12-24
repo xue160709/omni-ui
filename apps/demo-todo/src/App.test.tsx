@@ -1212,3 +1212,77 @@ describe("mobile todo app", () => {
     })
   })
 })
+
+describe("EX-01 / EX-06 registered voice navigation", () => {
+  it.each([
+    ["打开设置", true, "/settings"],
+    ["进入配置", true, "/settings"],
+    ["打开设置", false, "/"],
+    ["打开不存在的页面", true, "/"],
+  ] as const)("routes %s with access=%s only once", async (text, allowed, path) => {
+    let deliver!: () => void
+    class Recognition {
+      onresult?: (event: unknown) => void
+      start() {
+        deliver = () => {
+          const row = Object.assign([{ transcript: text, confidence: .98 }], { isFinal: true })
+          const event = { resultIndex: 0, results: [row] }
+          this.onresult?.(event)
+          this.onresult?.(event)
+          if (allowed && path === "/settings") this.onresult?.({ resultIndex: 1, results: [row, row] })
+        }
+      }
+      abort() {}
+      stop() {}
+    }
+    vi.stubGlobal("SpeechRecognition", Recognition)
+    const network = vi.fn()
+    vi.stubGlobal("fetch", network)
+    const push = vi.spyOn(window.history, "pushState")
+    try {
+      render(<App canNavigate={p => allowed || p !== "/settings"} />)
+      screen.getByRole("button", { name: "设置" }).hidden = true
+      fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+      fireEvent.click(screen.getByRole("button", { name: "语音输入" }))
+      await act(async () => deliver())
+      if (path === "/settings") await screen.findByRole("heading", { name: "设置", level: 1 })
+      else expect((screen.getByLabelText("消息") as HTMLTextAreaElement).value).toBe(text)
+      expect(window.location.pathname).toBe(path)
+      expect(push).toHaveBeenCalledTimes(allowed && path === "/settings" ? 1 : 0)
+      if (path === "/settings") {
+        fireEvent.click(screen.getByRole("button", { name: "首页" }))
+        fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+        expect(screen.queryByText(/未打开页面/)).toBeNull()
+        fireEvent.click(screen.getByRole("button", { name: "语音输入" }))
+        await act(async () => deliver())
+        await screen.findByRole("heading", { name: "设置", level: 1 })
+        expect(push).toHaveBeenCalledTimes(3)
+      }
+      expect(network).not.toHaveBeenCalled()
+    } finally { push.mockRestore() }
+  })
+})
+
+it("cancels an unresolved voice route when the panel closes", async () => {
+  let deliver!: () => void
+  class Recognition {
+    onresult?: (event: unknown) => void
+    start() {
+      deliver = () => this.onresult?.({ resultIndex: 0, results: [
+        Object.assign([{ transcript: "打开设置", confidence: .98 }], { isFinal: true }),
+      ] })
+    }
+    abort() {}
+    stop() {}
+  }
+  vi.stubGlobal("SpeechRecognition", Recognition)
+  render(<App />)
+  fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
+  fireEvent.click(screen.getByRole("button", { name: "语音输入" }))
+  await act(async () => {
+    deliver()
+    fireEvent.click(screen.getByRole("button", { name: "关闭 Chatbot" }))
+  })
+  expect(window.location.pathname).toBe("/")
+  expect(screen.getByRole("heading", { name: "首页", level: 1 })).toBeTruthy()
+})

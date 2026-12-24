@@ -10,6 +10,10 @@ Each N-best transcript carries its own recognition confidence. A score below `0.
 
 The same local validation, policy, confirmation, and executor path applies to voice, text, and model-assisted commands.
 
+## Direct navigation in the Todo example
+
+With an empty chat draft, speak “打开设置” or “进入配置”. The application checks the label against a unique registered route and submits only a matching local navigation decision. The target view need not be mounted. Other commands remain drafts. See [the navigation regression](interface-validation.zh-CN.md#voice).
+
 ## Web Speech adapter
 
 Browser projects can use the Web Speech adapter.

@@ -11,23 +11,23 @@
   "scripts": {
     "build:runtime": "npm --workspace @xue160709/omni-ui-core run build && npm --workspace @xue160709/omni-ui-react run build",
     "build:packages": "npm run build:runtime",
-    "build:registry": "npm --workspace @xue160709/omni-ui-shadcn run build",
-    "build:all": "npm run build && npm run build:registry",
     "build": "npm run build:runtime && npm --workspace apps/demo-todo run build",
     "dev": "npm --workspace apps/demo-todo run dev",
     "dev:local": "node apps/demo-todo/scripts/local-demo.mjs",
     "dev:bridge:local": "npm run build:runtime && node apps/demo-todo/scripts/local-demo.mjs --bridge",
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run build:runtime && npm run typecheck --workspaces --if-present",
-    "registry:build": "npm run build:registry",
     "test:desktop": "vitest run --config docs/audits/desktop-sdk-probes/vitest.config.ts",
     "verify": "npm run typecheck && npm test && npm run test:desktop && npm run build",
-    "verify:registry": "npm --workspace @xue160709/omni-ui-shadcn run test && npm run registry:build",
     "verify:examples": "npm run build:runtime && npm --workspace examples/react-vite-minimal run typecheck && npm --workspace examples/react-vite-minimal run build && npm --workspace examples/react-llm-confirmation run typecheck && npm --workspace examples/react-llm-confirmation run build && npm --workspace examples/react-ai-bridge run typecheck && npm --workspace examples/react-ai-bridge run build",
     "verify:node-esm": "node scripts/verify-node-esm.mjs",
     "benchmark:big-dom": "npm run build:runtime && node scripts/benchmark-big-dom-snapshot.mjs",
     "verify:package-consumer": "npm run build:runtime && node scripts/pack-release.mjs && npm --workspace apps/demo-todo run typecheck:package-consumer && npm --workspace apps/demo-todo run test:package-consumer && npm --workspace apps/demo-todo run build:package-consumer && OMNIUI_PACKAGE_CONSUMER=1 npm --workspace examples/react-ai-bridge run test",
-    "verify:release": "npm run verify && npm run verify:node-esm && npm run verify:registry && npm run verify:examples && npm run verify:package-consumer"
+    "verify:release": "npm run verify && npm run verify:node-esm && npm run verify:examples && npm run verify:package-consumer && node scripts/interface-e2e.mjs",
+    "build:interface": "node skills/omniui/scripts/cli.mjs generate apps/demo-todo/interface.json apps/demo-todo/dist",
+    "verify:interface": "npm run build && npm --workspace examples/react-ai-bridge run build && node scripts/interface-e2e.mjs",
+    "dev:interface": "node examples/interface-host/server.mjs",
+    "verify:mlx": "node scripts/interface-mlx.mjs"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.0",
@@ -38,6 +38,7 @@
     "jsdom": "^26.1.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "vitest": "^3.1.4"
+    "vitest": "^3.1.4",
+    "playwright-core": "1.56.1"
   }
 }

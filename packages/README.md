@@ -22,18 +22,12 @@ Use this for framework-agnostic protocols, manifests, command envelopes, validat
 
 React apps usually do not install it directly because `@xue160709/omni-ui-react` depends on it and re-exports the common APIs.
 
-### `@xue160709/omni-ui-shadcn`
-
-This is optional. It provides shadcn/ui-compatible source components and registry recipes. It is not required for the OmniUI runtime.
-
 ## Package Relationship
 
 ```text
 @xue160709/omni-ui-react
   -> @xue160709/omni-ui-core   (runtime dependency, common APIs re-exported)
 
-@xue160709/omni-ui-shadcn
-  -> @xue160709/omni-ui-react  (peer dependency for generated source recipes)
 ```
 
 ## Integration Guides
@@ -55,13 +49,13 @@ npm run dev
 npm run verify:release
 ```
 
-`npm run dev` starts the `apps/demo-todo` development server, including local registry files under `apps/demo-todo/public/r`.
+`npm run dev` starts the `apps/demo-todo` development server.
 
 Useful focused checks:
 
 ```bash
 npm run verify
-npm run verify:registry
+npm run verify:interface
 npm run verify:examples
 npm run verify:package-consumer
 ```

@@ -1,12 +1,13 @@
 # OmniUI 仓库地图 · Repository map
 
+[界面发现、桌面检索与语音直达](guides/interface-validation.zh-CN.md) · [九例映射](guides/interface-examples.zh-CN.md)
+
 | 入口 | 职责 | 从这里开始 |
 | --- | --- | --- |
 | [SDK · Core](../packages/core/) | 交互协议、候选判断、调度、确认与回执 | [Turn 生命周期](concepts/turn-lifecycle.md) |
 | [SDK · React](../packages/react/) | 注册页面、业务对象和动作，采集页面快照 | [中文快速开始](getting-started/quick-start.zh-CN.md) · [Quick start](getting-started/quick-start.md) |
 | [AI Bridge](../packages/react/src/ai-bridge/) | React 的可选导出。将本轮上下文交给应用已有的助手，复核返回的提议 | [接入指南](guides/ai-bridge.zh-CN.md) · [公开接口](reference/public-api.md) |
 | [OmniUI Skill](../skills/) | 编程助手在开发时读取的项目接入方法 | [SKILL.md](../skills/omniui/SKILL.md) |
-| [可选 shadcn](../packages/shadcn/) | 组件源码与注册表生成 | [接入指南](guides/shadcn.md) |
 
 ## 按目标运行示例
 
@@ -30,7 +31,7 @@
 
 ## 维护与历史
 
-[发布流程](release.md)和[当前变更](../CHANGELOG.md)用于核对发布准备。[注册表生成脚本](../packages/shadcn/scripts/build-registry.mjs)同时写入 [Pages 发布目录](../public/r/) 和 [Todo 本地预览目录](../apps/demo-todo/public/r/)，修改源配方后统一生成。
+[发布流程](release.md)和[当前变更](../CHANGELOG.md)用于核对发布准备。
 
 - [2026 年 7 月评估](archive/2026-07-04/report.md) · [当时的任务清单](archive/2026-07-04/TODO.md) · [复查记录](archive/2026-07-04/建议.md)
 - [运行时重构基线](archive/runtime-refactor/VUI_GUI_RUNTIME_REFACTOR_BASELINE.md) · [完成审计](archive/runtime-refactor/VUI_GUI_RUNTIME_REFACTOR_COMPLETION_AUDIT.md)

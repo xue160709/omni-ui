@@ -54,12 +54,12 @@
   <rect x="595" y="184" width="285" height="42" rx="21" class="pill teal"/>
   <text x="622" y="213" class="mono small ink">@xue160709/omni-ui-core</text>
   <rect x="920" y="184" width="310" height="42" rx="21" class="pill amber"/>
-  <text x="946" y="213" class="mono small ink">@xue160709/omni-ui-shadcn</text>
+  <text x="946" y="213" class="mono small ink">Interface Markdown</text>
   <rect x="1270" y="184" width="370" height="42" rx="21" class="pill rose"/>
   <text x="1296" y="213" class="mono small ink">apps/demo-todo Todo demo</text>
   <text x="276" y="242" class="sans tiny muted">Provider / hooks / DOM adapter</text>
   <text x="601" y="242" class="sans tiny muted">snapshot / resolver / dispatcher</text>
-  <text x="926" y="242" class="sans tiny muted">可选可编辑组件注册表</text>
+  <text x="926" y="242" class="sans tiny muted">可选公开能力描述</text>
   <text x="1276" y="242" class="sans tiny muted">本地示例 + chat fallback</text>
 
   <!-- Main lanes -->

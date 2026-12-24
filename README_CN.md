@@ -1,5 +1,7 @@
 # OmniUI
 
+[零 SDK 界面发现](skills/omniui/references/discovery.md) · [端到端验收与语音直达](docs/guides/interface-validation.zh-CN.md)
+
 [English](README.md) | [中文](README_CN.md)
 
 OmniUI 让已有 React 页面在不更换 UI 组件库、不接管业务状态的前提下，安全支持文本、语音和 AI 辅助命令。
@@ -69,7 +71,7 @@ stateDiagram-v2
 npm install @xue160709/omni-ui-react@0.3.0
 ```
 
-AI Bridge 从 `0.2.0` 开始提供。已使用 `0.1.0` 的项目应同时升级直接依赖的 Core、React 和可选的 shadcn 包。
+AI Bridge 从 `0.2.0` 开始提供。已使用 `0.1.0` 的项目应同时升级直接依赖的 Core 和 React。
 
 默认样式需要显式导入：
 
@@ -83,13 +85,12 @@ import "@xue160709/omni-ui-react/styles.css"
 
 - 大多数 React 应用：`@xue160709/omni-ui-react`
 - 框架无关协议、校验、CommandEnvelope、resolver adapter 或服务端集成：`@xue160709/omni-ui-core`
-- 可选的 shadcn/ui 源码组件和 registry recipe：`@xue160709/omni-ui-shadcn`
 
-使用 OmniUI runtime 不需要 shadcn。React 应用通常也不需要手动安装 `@xue160709/omni-ui-core`，因为它已经是 `@xue160709/omni-ui-react` 的依赖，并由 React 包重新导出常用 API。
+React 应用通常也不需要手动安装 `@xue160709/omni-ui-core`，因为它已经是 `@xue160709/omni-ui-react` 的依赖，并由 React 包重新导出常用 API。
 
 ## 5 分钟本地命令
 
-首次接入不需要 LLM API Key、麦克风权限、shadcn 或 server resolver。
+首次接入不需要 LLM API Key、麦克风权限或 server resolver。
 
 完整教程见 [中文 Quick Start](docs/getting-started/quick-start.zh-CN.md)，可构建示例见 [`examples/react-vite-minimal`](examples/react-vite-minimal/)。
 
@@ -126,7 +127,7 @@ import "@xue160709/omni-ui-react/styles.css"
 - [仓库目录与历史资料](docs/README.md)
 - [外部助手接入](examples/react-ai-bridge/) 和 [独立确认流程](examples/react-llm-confirmation/)
 - [`examples/react-vite-minimal`](examples/react-vite-minimal/)：首条本地命令路径，不需要模型 key。
-- [`apps/demo-todo`](apps/demo-todo/)：更完整 demo、可选 registry 输出和 package-consumer 验证。
+- [`apps/demo-todo`](apps/demo-todo/)：更完整 demo 和 package-consumer 验证。
 
 ## 本地开发
 
@@ -140,6 +141,6 @@ npm run verify:release
 
 `npm run dev` 启动 `apps/demo-todo` 开发服务器。在[设置页](docs/guides/continuous-interaction.zh-CN.md#在设置页连接模型)填写 API URL、模型和 API Key 即可连接硅基流动或其他兼容 OpenAI Chat Completions 的服务。
 
-`npm run verify:release` 会运行类型检查、单测、构建、registry 验证、最小示例和 package tarball consumer 验证。
+`npm run verify:release` 会运行类型检查、单测、构建、界面发现验收、最小示例和 package tarball consumer 验证。
 
 各包的职责和开发说明见[组件包指南](packages/README.md)。

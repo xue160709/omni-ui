@@ -302,8 +302,8 @@ export function inferRole(element: HTMLElement): string {
   return "generic"
 }
 
-// 中文：执行 primitive 时尽量触发真实 DOM 事件，让 React/shadcn 的状态更新路径保持一致。
-// English: Primitive execution dispatches real DOM events where possible so React/shadcn state updates stay on their normal path.
+// 中文：执行 primitive 时尽量触发真实 DOM 事件，让 React 的状态更新路径保持一致。
+// English: Primitive execution dispatches real DOM events where possible so React state updates stay on their normal path.
 export function applyPrimitiveAction(
   element: HTMLElement,
   action: PrimitiveAction,

@@ -16,11 +16,11 @@ Install the matching packages together with the command below. Discard old pendi
 
 ## Upgrading from 0.1.0
 
-Most existing React applications need only `npm install @xue160709/omni-ui-react@0.3.0`. Applications that already depend on all three packages should update them in one install. The old shadcn package pins the old React SDK. The new React SDK needs its matching Core dependency.
+Most existing React applications need only `npm install @xue160709/omni-ui-react@0.3.0`. Applications that already depend on both packages should update them in one install.
 
 ```sh
-npm install --save-exact @xue160709/omni-ui-core@0.3.0 @xue160709/omni-ui-react@0.3.0 @xue160709/omni-ui-shadcn@0.3.0
-npm ls @xue160709/omni-ui-core @xue160709/omni-ui-react @xue160709/omni-ui-shadcn
+npm install --save-exact @xue160709/omni-ui-core@0.3.0 @xue160709/omni-ui-react@0.3.0
+npm ls @xue160709/omni-ui-core @xue160709/omni-ui-react
 node --input-type=module -e 'import { useAiBridge } from "@xue160709/omni-ui-react/ai-bridge"; console.log(typeof useAiBridge)'
 ```
 
@@ -46,9 +46,9 @@ Runtime packages are published as pure ESM. They expose `.js` ESM files and `.d.
 
 ## Release Flow
 
-1. Align the three package versions, workspace dependencies, lockfile, installation examples and changelog. Run `npm run verify:release` before merging to `main`.
-2. Open [Publish OmniUI to npm](https://github.com/xue160709/omni-ui/actions/workflows/publish.yml) on `main`. Leave the version blank for a rehearsal. Enter the exact stable version only when ready to publish all three packages.
-3. The workflow verifies and uploads the tested tarballs. The publish job uses the `npm` environment and OIDC to publish Core, React and shadcn in order. Each package must trust `xue160709/omni-ui`, workflow `publish.yml`, environment `npm`, with direct publishing enabled.
+1. Align the two package versions, workspace dependencies, lockfile, installation examples and changelog. Run `npm run verify:release` before merging to `main`.
+2. Open [Publish OmniUI to npm](https://github.com/xue160709/omni-ui/actions/workflows/publish.yml) on `main`. Leave the version blank for a rehearsal. Enter the exact stable version only when ready to publish both packages.
+3. The workflow verifies and uploads the tested tarballs. The publish job uses the `npm` environment and OIDC to publish Core and React in order. Each package must trust `xue160709/omni-ui`, workflow `publish.yml`, environment `npm`, with direct publishing enabled.
 4. Allow up to five minutes per package for the registry index to update. If a job times out after an upload, check the public version and integrity before rerunning failed jobs. The workflow skips identical published versions and stops on a mismatch.
 5. Verify `latest`, install from npm in a fresh project, run `npm audit signatures` and check the provenance against the release commit. Record the results in the release notes.
 
@@ -66,17 +66,18 @@ npm run verify:release
 - Type checking
 - Unit tests
 - Runtime and demo builds
-- shadcn registry tests and registry build
 - `examples/react-vite-minimal` typecheck and build
 - Native Node ESM imports for public package subpaths
-- Isolated installation of all three tarballs, ESM imports and strict TypeScript checks for a Bridge consumer under Bundler, NodeNext and Node16 resolution
+- Isolated installation of both tarballs, ESM imports and strict TypeScript checks for a Bridge consumer under Bundler, NodeNext and Node16 resolution
 - Public API review against `docs/reference/public-api.md`
+
+- Nine local interface cases, including a real Chrome session and a child process. Set `CHROME_PATH` to a Chrome executable outside the default macOS or Ubuntu install location.
 
 Focused commands:
 
 ```bash
 npm run verify
-npm run verify:registry
+npm run verify:interface
 npm run verify:examples
 npm run verify:package-consumer
 ```
