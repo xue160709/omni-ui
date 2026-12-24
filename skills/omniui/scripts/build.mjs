@@ -11,8 +11,8 @@ import {
 import { dirname, resolve, relative, sep } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { parse, entry, safePath } from "./interface.mjs"
-import { scan, checkOutput } from "./scan.mjs"
-import { source } from "./collect.mjs"
+import { scan, checkOutput, configuredRoots } from "./scan.mjs"
+import { source, routePath } from "./collect.mjs"
 
 const start = "<!-- interface:start -->",
   end = "<!-- interface:end -->"
@@ -37,13 +37,19 @@ export function build(config, output, { check = false, beforeSwitch } = {}) {
     cfg = JSON.parse(read(config)),
     local = (p) => resolve(dirname(config), p)
   checkOutput(root)
-  if (cfg.scanRoot) {
-    const fresh = scan(local(cfg.scanRoot), config, false)
+  const roots = configuredRoots(config, cfg)
+  if (roots) {
+    const fresh = scan(roots, config, false)
     if (JSON.stringify(fresh.inventory) !== JSON.stringify(cfg.inventory))
       throw Error("source drift: rescan and review")
   }
   const evidence = (cfg.sources ?? []).map((p) => source(local(p)))
-  const pages = (cfg.captures ?? []).map((p) => JSON.parse(read(local(p))))
+  const pages = (cfg.captures ?? []).map((p) => {
+    const page = JSON.parse(read(local(p)))
+    const route = routePath(page.route)
+    if (!route) throw Error("unsupported capture route")
+    return { ...page, route }
+  })
   const pending = [],
     rows = [],
     details = new Map()

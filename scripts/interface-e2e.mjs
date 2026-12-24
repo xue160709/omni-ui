@@ -836,8 +836,25 @@ try {
     return { a, b, roles: ax.roles }
   })
   await run("EX-09", async () => {
-    const installed = join(dir, "standalone")
+    const installed = join(dir, "skills", "omniui")
     cpSync("skills/omniui", installed, { recursive: true })
+    execFileSync(process.execPath, [join(installed, "examples/check-scan.mjs")], { cwd: dir, stdio: "inherit" })
+    execFileSync(process.execPath, [join(installed, "examples/check-audit.mjs")], { cwd: dir, stdio: "inherit" })
+    const fixture = "scripts/interface-consumer.mts"
+    mkdirSync(join(dir, "scripts"), { recursive: true })
+    cpSync(fixture, join(dir, fixture))
+    const typechecks = []
+    for (const [module, resolution] of [["ESNext", "Bundler"], ["NodeNext", "NodeNext"]]) {
+      execFileSync(process.execPath, [
+        resolve("node_modules/typescript/bin/tsc"), "--strict", "--exactOptionalPropertyTypes",
+        "--target", "ES2020", "--module", module, "--moduleResolution", resolution,
+        "--typeRoots", "./no-ambient-types", resolution === "Bundler" ? "--noEmit" : "--noEmitOnError", fixture,
+      ], { cwd: dir, stdio: "inherit" })
+      typechecks.push(resolution)
+      console.log("Standalone Skill strict typecheck passed:", resolution)
+    }
+    execFileSync(process.execPath, ["scripts/interface-consumer.mjs"], { cwd: dir, stdio: "inherit" })
+    console.log("Standalone Skill compiled consumer passed")
     const result = JSON.parse(
       execFileSync(process.execPath, [join(installed, "scripts/cli.mjs"), "read", dir, "订单"], {
         cwd: dir,
@@ -865,7 +882,7 @@ try {
     const list = readdirSync(packed).filter((x) => x.endsWith(".tgz"))
     assert.equal(list.length, 2)
     assert(log.includes("NodeNext"))
-    return { list, isolated: true, consumer: log.split("\n").filter((x) => x.includes("typecheck passed")) }
+    return { list, isolated: true, typechecks, consumer: log.split("\n").filter((x) => x.includes("typecheck passed")) }
   })
   assert.equal(results.length, 9)
   console.log("Interface E2E: 9/9")

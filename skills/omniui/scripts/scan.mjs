@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync, existsSync, lstatSync, renameSync, unlinkSync } from "node:fs"
 import { join, relative, dirname, resolve } from "node:path"
 import { createHash, randomUUID } from "node:crypto"
-import { source } from "./collect.mjs"
+import { inspectSource, routePath } from "./collect.mjs"
 
 export function checkOutput(path) {
   const stat = lstatSync(path, { throwIfNoEntry: false })
@@ -9,31 +9,87 @@ export function checkOutput(path) {
   return stat
 }
 
+const hash = (key) => createHash("sha256").update(key).digest("hex").slice(0, 12)
+
+// A source declaration, not a rendered row, owns its review. Only keep a digest of unnamed
+// controls. Repeated indistinguishable declarations must be reviewed again if their count changes.
+function identities(code, controls) {
+  const counts = new Map()
+  const keys = controls.map(({ component, tag, id }) => JSON.stringify([component, tag, id]))
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1)
+  const groups = new Map()
+  for (const [i, control] of controls.entries()) {
+    const { index, end, tag } = control
+    delete control.index
+    delete control.end
+    if (control.id && counts.get(keys[i]) === 1) continue
+    const closing = "</" + tag + ">"
+    const close = tag === "input" || code.slice(end - 2, end) === "/>" ? -1 : code.indexOf(closing, end)
+    const declaration = code.slice(index, close < 0 ? end : close + closing.length)
+    control.fingerprint = hash(declaration.replace(/\r\n/g, "\n"))
+    const key = JSON.stringify([keys[i], control.fingerprint])
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(control)
+  }
+  for (const group of groups.values())
+    if (group.length > 1)
+      group.forEach((control, i) => {
+        control.occurrence = [i + 1, group.length]
+      })
+}
+
+export function configuredRoots(config, data) {
+  const roots = data.scanRoots ?? (data.scanRoot ? [data.scanRoot] : undefined)
+  if (!roots) return
+  if (!Array.isArray(roots) || !roots.length || roots.some((x) => typeof x !== "string" || !x.trim()))
+    throw Error("invalid source roots")
+  return roots.map((root) => resolve(dirname(config), root))
+}
+
 // Draft only. Do not publish labels inferred from source or runtime text.
-export function scan(root, config, write = true) {
+export function scan(root, config, write = true, observe, wrappers) {
   checkOutput(dirname(resolve(config)))
-  const previous = checkOutput(config) ? JSON.parse(readFileSync(config, "utf8")) : { public: [] }
+  const previous = !observe && checkOutput(config) ? JSON.parse(readFileSync(config, "utf8")) : { public: [] }
+  const roots = [...new Set((Array.isArray(root) ? root : [root]).map((dir) => resolve(dir)))].sort()
+  if (!roots.length) throw Error("specify at least one source root")
+  const visited = new Set(),
+    pages = new Map()
   const sources = [],
     inventory = []
-  function visit(dir) {
+  function visit(dir, base) {
+    if (visited.has(dir)) return
+    visited.add(dir)
     for (const file of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const name = join(dir, file.name)
       if (file.name.startsWith(".") || file.isSymbolicLink()) continue
       if (file.isDirectory()) {
-        if (!["node_modules", "dist", "build", "coverage", "vendor"].includes(file.name)) visit(name)
+        if (
+          !/^(?:node_modules|dist(?:-.*)?|build|coverage|vendor|release|out|target|tests?|__tests__|__fixtures__|e2e|specs?|test-results|playwright-report)$/i.test(
+            file.name,
+          )
+        )
+          visit(name, base)
         continue
       }
-      if (!/\.(?:html|tsx?|jsx?|vue|svelte|mjs)$/.test(name) || /\.(test|spec)\./.test(name)) continue
+      if (!/\.(?:html|tsx?|jsx?|vue|svelte|mjs)$/.test(name) || /\.(test|spec|min|d)\./.test(file.name)) continue
       const path = relative(dirname(resolve(config)), resolve(name))
-      const { routes, declarations } = source(name)
-      const code = readFileSync(name, "utf8")
-      if (file.name === "index.html") routes.push("/" + relative(root, dir))
+      const inspected = inspectSource(name, Boolean(observe), wrappers)
+      const {
+        code,
+        controls: tags,
+        evidence: { routes, declarations },
+      } = inspected
+      if (file.name === "index.html") {
+        const page = routePath("/" + relative(base, dir).split("\\").join("/"))
+        if (page) {
+          routes.push(page)
+          pages.set(path, page)
+        }
+      }
       const controls = []
-      for (const match of code.matchAll(/<(button|input|select|textarea|a|MultimodalGroup)\b([^>]*)>/g)) {
-        const [, tag, attrs] = match
+      for (const { tag, id, index, end } of tags) {
         const component =
-          [...code.slice(0, match.index).matchAll(/(?:function|const)\s+([A-Z]\w*)/g)].at(-1)?.[1] ?? file.name
-        const id = attrs.match(/(?:data-capability|id|name)=["']([\w.-]+)["']/)?.[1]
+          [...code.slice(0, index).matchAll(/(?:function|const)\s+([A-Z]\w*)/g)].at(-1)?.[1] ?? file.name
         const effect =
           tag === "a"
             ? "导航"
@@ -44,30 +100,28 @@ export function scan(root, config, write = true) {
                 : tag === "select"
                   ? "选择"
                   : "输入"
-        controls.push({ component, tag, id, effect, review: "待核" })
+        controls.push({ component, tag, id, effect, review: "待核", index, end })
       }
+      identities(code, controls)
+      observe?.(path, inspected)
       if (!routes.length && !controls.length && !declarations.length) continue
       sources.push(path)
       inventory.push({ path, routes: [...new Set(routes)], controls, declarations })
     }
   }
-  visit(root)
+  for (const base of roots) {
+    if (!checkOutput(base)?.isDirectory()) throw Error("invalid source root")
+    visit(base, base)
+  }
   const routes = new Set(inventory.flatMap((i) => i.routes))
   const rows = previous.public.filter((r) => !r.generated || (r.kind === "Capability" && routes.has(r.page)))
-  const hash = (key) => createHash("sha256").update(key).digest("hex").slice(0, 12)
   // Literal destinations describe navigation, not necessarily the page containing a control.
   for (const item of inventory) {
-    const page = item.path.endsWith("index.html")
-      ? "/" + relative(resolve(root), dirname(resolve(dirname(config), item.path)))
-      : item.routes.length === 1
-        ? item.routes[0]
-        : undefined
-    const seen = new Set()
+    const page = pages.get(item.path) ?? (item.routes.length === 1 ? item.routes[0] : undefined)
     for (const control of item.controls) {
       const signature = JSON.stringify([item.path, page, control])
-      if (seen.has(signature)) continue
-      seen.add(signature)
       const id = "control-" + hash(signature)
+      control.draftId = id
       const old = previous.public.find((r) => r.generated && r.id === id)
       rows.push(
         old ?? {
@@ -94,9 +148,12 @@ export function scan(root, config, write = true) {
         proof: { reviewed: false },
       })
   const removed = previous.public.filter((x) => x.generated && !rows.some((r) => r.id === x.id)).map((x) => x.id)
+  const relativeRoots = roots.map((base) => relative(dirname(resolve(config)), base) || ".")
+  delete previous.scanRoot
+  delete previous.scanRoots
   const result = {
     ...previous,
-    scanRoot: relative(dirname(resolve(config)), resolve(root)) || ".",
+    ...(roots.length === 1 ? { scanRoot: relativeRoots[0] } : { scanRoots: relativeRoots }),
     sources,
     public: rows.sort(
       (a, b) => Number(!!a.generated) - Number(!!b.generated) || (a.generated ? a.id.localeCompare(b.id) : 0),

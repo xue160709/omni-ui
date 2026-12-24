@@ -86,6 +86,11 @@ export function catalog(rows) {
   const items = rows.filter((x) => x.id && x.visibility !== "forbidden")
   return {
     revision: rows[0].revision,
+    summary() {
+      return items
+        .filter((x) => x.kind === "Capability" && (!x.visibility || x.visibility === "default"))
+        .map(({ id, label, page }) => ({ id, label, page }))
+    },
     find(intent) {
       const query = intent.trim().toLowerCase()
       return items.filter(
