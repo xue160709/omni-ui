@@ -1,3 +1,4 @@
+import { fitContext, type ContextBudget } from "./selection"
 import type {
   IntentResolver,
   InteractionSnapshot,
@@ -9,13 +10,14 @@ import { createLlmSnapshotContext } from "./snapshot"
 import { projectSnapshotForModel, redactText } from "./privacy"
 import { validConfidence } from "./confidence"
 import { isModelActionRecord, parseStructuredReply } from "./model-reply"
-import { isNegativeOrQuestion } from "./references"
+import { conflictsWithOrdinal, hasSelectionReference, hasSetReference, isNegativeOrQuestion } from "./references"
 import { defaultConfidenceMargin, rankInteractionCandidates } from "./fusion"
 import { normalizePrimitiveAction } from "./primitive"
 
 export type LlmResolverInput = {
   utterance: string
   snapshot: InteractionSnapshot
+  objectCount?: number
   schema: typeof LLM_RESOLVER_SCHEMA
   signal?: AbortSignal
 }
@@ -25,6 +27,7 @@ export type LlmResolverCompletion = (
 ) => Promise<string | unknown> | string | unknown
 
 export type CreateLlmResolverOptions = {
+  budget?: ContextBudget
   id?: string
   complete: LlmResolverCompletion
 }
@@ -37,6 +40,7 @@ export type LlmProviderFetch = (
 ) => Promise<Response>
 
 export type CreateOpenAIResolverOptions = {
+  budget?: ContextBudget
   id?: string
   baseUrl?: string
   model?: string
@@ -50,6 +54,7 @@ export type CreateOpenAIResolverOptions = {
 }
 
 export type CreateAnthropicResolverOptions = {
+  budget?: ContextBudget
   id?: string
   baseUrl?: string
   model?: string
@@ -117,7 +122,37 @@ export const DEFAULT_LLM_RESOLVER_SYSTEM_PROMPT =
 
 // 中文：通用 LLM resolver 只负责把 provider 输出归一化成 ResolvedInteraction，不直接执行任何操作。
 // English: The generic LLM resolver only normalizes provider output into ResolvedInteraction and never executes actions directly.
+function completionSnapshot(snapshot: InteractionSnapshot, utterance: string, budget?: ContextBudget) {
+  const base = projectSnapshotForModel(snapshot, { maxObjects: 3, utterance })
+  const focus = base.unifiedFocus
+  function* candidates(): Generator<InteractionSnapshot> {
+    yield base
+    const rows = base.visibleObjects.map(({id,type,role,label,actions}) => ({id,type,role,label,actions}))
+    const small = {
+      ...base, manifest: undefined, session: undefined, page: undefined,
+      unifiedFocus: { revision: focus.revision, selectedObjectIds: [], recentTargets: [] },
+      visibleObjects: rows,
+    }
+    yield small
+    for (let n = rows.length; n >= 0; n--) {
+      const visibleObjects = rows.slice(0, n)
+      const ids = new Set(visibleObjects.flatMap(row => row.actions ?? []))
+      const actionSpecs = Object.fromEntries(Object.entries(base.actionSpecs).filter(([id]) => ids.has(id)))
+      yield { ...small, visibleObjects, actionSpecs, contextStack: [], focus: undefined }
+    }
+  }
+  return fitContext(candidates(), budget)
+}
+
 export function createLlmResolver(options: CreateLlmResolverOptions): IntentResolver {
+  return boundResolver(options)
+}
+
+type PromptProvider = Pick<CreateLlmResolverOptions, "id" | "budget"> & {
+  send: (prompt: string, signal?: AbortSignal) => Promise<unknown>
+}
+
+function boundResolver(options: CreateLlmResolverOptions | PromptProvider): IntentResolver {
   return {
     id: options.id ?? "llm",
     kind: "model",
@@ -126,18 +161,36 @@ export function createLlmResolver(options: CreateLlmResolverOptions): IntentReso
         return { status: "unsupported", utterance, confidence: 0, reason: "未收到明确的执行指令" }
       }
       try {
-        const output = await options.complete({
-          utterance: redactText(utterance),
-          snapshot: projectSnapshotForModel(snapshot),
-          schema: LLM_RESOLVER_SCHEMA,
-          signal,
-        })
-        const hypotheses = normalizeLlmHypotheses(output, utterance, options.id ?? "llm")
-        if (hypotheses.length) {
-          return resolveLlmHypothesesAgainstSnapshot(hypotheses, snapshot, utterance, options.id ?? "llm")
+        let projected: InteractionSnapshot
+        let output: unknown
+        if ("send" in options) {
+          // Serialize the exact same projection against which proposals are checked.
+          // Reprojecting an already sorted subset could change an ordinal or drop an action.
+          const view = createLlmSnapshotContext(snapshot, { utterance, budget:options.budget })
+          const ids = new Set(view.actions.map(a => a.id))
+          projected = { ...snapshot, visibleObjects: view.visibleObjects,
+            actionSpecs: Object.fromEntries(Object.entries(snapshot.actionSpecs).filter(([id]) => ids.has(id))) }
+          output = await options.send(JSON.stringify({
+            utterance:redactText(utterance), snapshot:view, schema:LLM_RESOLVER_SCHEMA,
+          }), signal)
+        } else {
+          projected = completionSnapshot(snapshot, utterance, options.budget)
+          output = await options.complete({
+            utterance: redactText(utterance),
+            // A callback cannot widen the disclosure used for validation by editing its input.
+            snapshot: structuredClone(projected),
+            objectCount: snapshot.visibleObjects.length,
+            schema: LLM_RESOLVER_SCHEMA,
+            signal,
+          })
         }
-        const candidate = normalizeLlmOutput(output, utterance, options.id ?? "llm")
-        return validateLlmResolutionAgainstSnapshot(candidate, snapshot)
+        const hypotheses = normalizeLlmHypotheses(output, utterance, options.id ?? "llm")
+        // Full peers detect ambiguity. Both response formats must still name a disclosed pair.
+        const candidate = hypotheses.length
+          ? resolveLlmHypothesesAgainstSnapshot(hypotheses, snapshot, utterance, options.id ?? "llm")
+          : normalizeLlmOutput(output, utterance, options.id ?? "llm")
+        const disclosed = validateModelPair(candidate, projected)
+        return validateLlmResolutionAgainstSnapshot(disclosed, snapshot)
       } catch (error) {
         if (signal?.aborted) throw error
         return {
@@ -155,9 +208,10 @@ export function createLlmResolver(options: CreateLlmResolverOptions): IntentReso
 // 中文：OpenAI 适配器默认调用 chat/completions，并要求 JSON object 响应以降低解析失败率。
 // English: The OpenAI adapter uses chat/completions by default and requests a JSON object to reduce parse failures.
 export function createOpenAIResolver(options: CreateOpenAIResolverOptions = {}): IntentResolver {
-  return createLlmResolver({
+  return boundResolver({
     id: options.id ?? "openai",
-    complete: async (input) => {
+    budget: options.budget,
+    send: async (prompt, signal) => {
       const config = resolveOpenAIConfig(options)
       const payload = {
         model: config.model,
@@ -171,7 +225,7 @@ export function createOpenAIResolver(options: CreateOpenAIResolverOptions = {}):
           },
           {
             role: "user",
-            content: createLlmResolverPrompt(input),
+            content: prompt,
           },
         ],
       }
@@ -185,7 +239,7 @@ export function createOpenAIResolver(options: CreateOpenAIResolverOptions = {}):
             "content-type": "application/json",
             authorization: `Bearer ${config.apiKey}`,
           },
-          signal: input.signal,
+          signal,
           body: JSON.stringify(payload),
         },
         "OpenAI"
@@ -199,9 +253,10 @@ export function createOpenAIResolver(options: CreateOpenAIResolverOptions = {}):
 // 中文：Anthropic 适配器保持同一套 prompt/schema，便于不同 provider 之间替换。
 // English: The Anthropic adapter keeps the same prompt/schema so providers can be swapped with minimal app changes.
 export function createAnthropicResolver(options: CreateAnthropicResolverOptions = {}): IntentResolver {
-  return createLlmResolver({
+  return boundResolver({
     id: options.id ?? "anthropic",
-    complete: async (input) => {
+    budget: options.budget,
+    send: async (prompt, signal) => {
       const config = resolveAnthropicConfig(options)
       const payload = {
         model: config.model,
@@ -211,7 +266,7 @@ export function createAnthropicResolver(options: CreateAnthropicResolverOptions 
         messages: [
           {
             role: "user",
-            content: createLlmResolverPrompt(input),
+            content: prompt,
           },
         ],
       }
@@ -226,7 +281,7 @@ export function createAnthropicResolver(options: CreateAnthropicResolverOptions 
             "x-api-key": config.apiKey,
             "anthropic-version": config.version,
           },
-          signal: input.signal,
+          signal,
           body: JSON.stringify(payload),
         },
         "Anthropic"
@@ -237,18 +292,15 @@ export function createAnthropicResolver(options: CreateAnthropicResolverOptions 
   })
 }
 
-export function createLlmResolverPrompt(input: LlmResolverInput): string {
-  // 中文：prompt 里包含压缩后的 snapshot，而不是完整 DOM 或源码。
-  // English: The prompt includes a compact snapshot rather than the full DOM or source code.
-  return JSON.stringify(
-    {
-      utterance: redactText(input.utterance),
-      snapshot: createLlmSnapshotContext(input.snapshot),
-      schema: input.schema,
-    },
-    null,
-    2
-  )
+export function createLlmResolverPrompt(input: LlmResolverInput, budget?: ContextBudget): string {
+  const snapshot = createLlmSnapshotContext(input.snapshot, {
+    utterance: input.utterance, budget, sourceObjectCount: input.objectCount,
+  })
+  return JSON.stringify({
+    utterance: redactText(input.utterance),
+    snapshot,
+    schema: input.schema,
+  })
 }
 
 export function normalizeLlmOutput(
@@ -369,6 +421,23 @@ export function resolveLlmHypothesesAgainstSnapshot(
 }
 
 export function validateLlmResolutionAgainstSnapshot(
+  resolution: ResolvedInteraction,
+  snapshot: InteractionSnapshot
+): ResolvedInteraction {
+  const checked = validateModelPair(resolution, snapshot)
+  if (checked.status !== "resolved") return checked
+  const target = snapshot.visibleObjects.find(row => row.id === checked.targetId)!
+  const selected = snapshot.unifiedFocus.selectedObjectIds
+  const wrongSelection = hasSelectionReference(checked.utterance) && (selected.length !== 1 || selected[0] !== target.id)
+  if ((target.type !== "page" && target.type !== "container" && (hasSetReference(checked.utterance) || wrongSelection)) ||
+      conflictsWithOrdinal(checked.utterance, target, snapshot.visibleObjects, snapshot.unifiedFocus)) {
+    return { status:"needs_clarification", utterance:checked.utterance, confidence:0,
+      reason:"请核对目标范围或列表顺序。", resolverId:checked.resolverId }
+  }
+  return checked
+}
+
+function validateModelPair(
   resolution: ResolvedInteraction,
   snapshot: InteractionSnapshot
 ): ResolvedInteraction {

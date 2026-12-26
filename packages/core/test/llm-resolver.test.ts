@@ -9,6 +9,101 @@ import {
 } from "../src/advanced"
 
 describe("llm resolver", () => {
+  it("does not turn an unpunctuated definition question into a command or strip a quoted search term", async () => {
+    const snapshot = createInteractionSnapshot({stateVersion:1, visibleObjects:[]})
+    const sent:string[] = []
+    const resolver = createLlmResolver({complete:({utterance}) => {
+      sent.push(utterance)
+      return {status:"unsupported",confidence:0}
+    }})
+    for (const utterance of ["发送是什么意思","归档是干什么的啊","发送是啥意思","搜索支持哪些范围"]) {
+      expect((await resolver.resolve({utterance,snapshot})).status).toBe("unsupported")
+    }
+    expect(sent).toEqual([])
+    const query = "在订单里找“发送是什么意思”"
+    await resolver.resolve({utterance:query,snapshot})
+    expect(sent).toEqual([query])
+  })
+  it("validates the named or pointed source of a move independently from its resulting rank", async () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion:1, actionSpecs:{move:{id:"move",modelCallable:true,executeScope:"object",attachTo:{role:"row"}}},
+      visibleObjects:["预算","日报","周报"].map((label,i) => ({label,role:"row",parent:"A",id:"r"+i,type:"composite"})),
+    })
+    let targetId = "r0"
+    const resolver = createLlmResolver({complete:()=>({status:"resolved",actionId:"move",targetId,confidence:1})})
+    const status = async (utterance:string) => (await resolver.resolve({utterance,snapshot})).status
+    snapshot.unifiedFocus.selectedObjectIds = ["r1"]
+    for (const text of ["请把日报排到第一位","把这个放在第一位","排到第一位","把第2条移到第1位"]) {
+      targetId = "r0"
+      expect(await status(text), text).toBe("needs_clarification")
+      targetId = "r1"
+      expect(await status(text), text).toBe("resolved")
+    }
+    for (const text of ["把未知排到第一位","把日报和周报排到第一位","把日报排到第一位再删除第二条"]) {
+      expect(await status(text), text).toBe("needs_clarification")
+    }
+    snapshot.visibleObjects[2].label = "日报"
+    expect(await status("把日报排到第一位")).toBe("needs_clarification")
+    snapshot.unifiedFocus.selectedObjectIds = []
+    expect(await status("排到第一位")).toBe("needs_clarification")
+  })
+  it("does not let one visible ID stand in for a set, another ordinal or two different lists", async () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion:1, actionSpecs:{work:{id:"work",modelCallable:true,executeScope:"object",attachTo:{role:"row"}}},
+      visibleObjects:Array.from({length:8}, (_,i) => ({role:"row",parent:"A",id:"item"+i,type:"composite"})),
+    })
+    const resolver = createLlmResolver({complete:()=>({
+      status:"resolved", utterance:"执行第一项", actionId:"work", targetId:"item0", confidence:1,
+    })})
+    snapshot.unifiedFocus.selectedObjectIds = ["item0","item1"]
+    for (const utterance of ["全部执行", "处理每条", "处理所选项", "执行第八项", "执行第99项", "处理第一项和第二项"]) {
+      expect((await resolver.resolve({utterance,snapshot})).status).toBe("needs_clarification")
+    }
+    expect((await resolver.resolve({utterance:"执行第一项",snapshot})).status).toBe("resolved")
+    snapshot.visibleObjects[7].parent = "B"
+    expect((await resolver.resolve({utterance:"执行第一项",snapshot})).status).toBe("needs_clarification")
+  })
+  it.each(["explicit_id", "label", "ordinal"])("allows full-list ambiguity checks but rejects a guessed hidden %s", async kind => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion:1, actionSpecs:{ work:{ id:"work", modelCallable:true, executeScope:"object", attachTo:{role:"row"} } },
+      visibleObjects:Array.from({length:8}, (_,i) => ({role:"row",id:"item"+i,type:"composite",label:"计划"+(i+1)})),
+    })
+    const targetReference = kind === "label" ? {kind,text:"计划8"} :
+      kind === "ordinal" ? {kind,index:8} : {kind,objectId:"item7"}
+    const output = {hypotheses:[{actionHint:"work",intent:"work",targetReference,confidence:1}]}
+    const resolver = createLlmResolver({complete:()=>output})
+    expect(await resolver.resolve({utterance:"执行计划",snapshot})).toMatchObject({status:"unsupported"})
+    expect(await resolver.resolve({utterance:"执行第8条计划",snapshot})).toMatchObject({status:"resolved",targetId:"item7"})
+    let prompt = ""
+    const builtin = createOpenAIResolver({
+      model:"test", env:{ OPENAI_API_KEY:"test" },
+      fetch:async (_,init) => {
+        prompt = JSON.parse(String(init?.body)).messages[1].content
+        return Response.json({choices:[{message:{content:JSON.stringify(output)}}]})
+      },
+    })
+    expect(await builtin.resolve({utterance:"执行计划",snapshot})).toMatchObject({status:"unsupported"})
+    expect(JSON.parse(prompt).snapshot).toMatchObject({objectCount:8,omittedObjectCount:5})
+    expect(prompt).not.toContain("item7")
+    expect(await builtin.resolve({utterance:"执行第8条计划",snapshot})).toMatchObject({status:"resolved",targetId:"item7"})
+    expect(prompt).toContain("item7")
+  })
+  it("does not trust callback edits to the projected actions, targets or focus", async () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion: 1,
+      actionSpecs: { work: { id:"work", modelCallable:true, executeScope:"object", attachTo:{role:"row"} } },
+      visibleObjects: Array.from({length:6}, (_, i) => ({id:"item"+i, type:"composite", role:"row"})),
+    })
+    const resolver = createLlmResolver({
+      complete({snapshot: copy}) {
+        copy.visibleObjects.push({id:"item5",type:"composite",role:"row",actions:["work"]})
+        copy.unifiedFocus.selectedObjectIds.push("item5")
+        return { status:"resolved", targetId:"item5", actionId:"work", confidence:1 }
+      },
+    })
+    expect(await resolver.resolve({utterance:"处理任务",snapshot})).toMatchObject({status:"unsupported"})
+    expect(snapshot.unifiedFocus.selectedObjectIds).toEqual([])
+  })
   it("rejects a guessed primitive even if a local button supports it", async () => {
     const snapshot = createInteractionSnapshot({
       stateVersion: 1,

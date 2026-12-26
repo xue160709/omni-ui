@@ -3,7 +3,7 @@ import {
   actionMatchesObject, buildActionPayload, buildBatchCommandEnvelope, buildCommandEnvelope,
   createConfirmationGrant, createInteractionSnapshot, createSnapshotAnchor, dispatchBatchCommands,
   dispatchCommand, parseInteractionAssistantModelReply, validateResolvedInteractionPolicy,
-  waitForCommandPostcondition, isObjectInContext, type InteractionSnapshot, type RegisteredActionSpec,
+  waitForCommandPostcondition, isObjectInContext, OperationLedger, type InteractionSnapshot, type RegisteredActionSpec,
 } from "../src/advanced"
 
 function prepare(overrides: Partial<RegisteredActionSpec> = {}, params = {}) {
@@ -26,6 +26,73 @@ function prepare(overrides: Partial<RegisteredActionSpec> = {}, params = {}) {
 }
 
 describe("execution boundaries", () => {
+  it("fails closed when an authorization or policy lookup fails", async () => {
+    for (const stage of ["authorize","policy"]) {
+      const { snapshot, command, execute } = prepare({
+        authorize: () => {
+          if (stage === "authorize") throw Error("private host error")
+          return true
+        },
+      })
+      const policyAdapter = vi.fn(async () => { throw Error("private policy error") })
+      const reply = await dispatchCommand(snapshot,command,{policyAdapter})
+      expect(reply.status).toBe("rejected")
+      expect(reply.validation).toMatchObject({code:stage === "authorize" ? "authorization_denied" : "policy_denied"})
+      expect(JSON.stringify(reply)).not.toContain("private")
+      expect(policyAdapter).toHaveBeenCalledTimes(stage === "authorize" ? 0 : 1)
+      expect(execute).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(["authorize", "policy"])("cancels a stalled %s without waiting for the host or admitting a late approval", async stage => {
+    const controller = new AbortController()
+    let unblock!: () => void
+    let started!: (signal: AbortSignal) => void
+    const waiting = new Promise<AbortSignal>(resolve => { started = resolve })
+    function stall<T>(signal: AbortSignal | undefined, result: T) {
+      if (!signal) throw Error("missing validation signal")
+      started(signal)
+      return new Promise<T>(resolve => { unblock = () => resolve(result) })
+    }
+    const { snapshot, command, execute } = prepare({
+      authorize: ({signal}) => stage === "authorize" ? stall(signal, true) : true,
+    })
+    const policyAdapter = vi.fn(({signal}: {signal?: AbortSignal}) => stall(signal, {ok:true as const}))
+    const submitted = dispatchCommand(snapshot, command, {signal:controller.signal, policyAdapter})
+    const signal = await waiting
+    controller.abort()
+    expect(signal.aborted).toBe(true)
+    expect((await submitted).status).toBe("cancelled")
+    unblock()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(policyAdapter).toHaveBeenCalledTimes(stage === "authorize" ? 0 : 1)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each(["action", "grant"])("stops stalled authorization on the earlier %s deadline", async source => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | undefined
+      const { snapshot, command, execute } = prepare({
+        confirmation:{ required:true, expiresInMs: source === "action" ? 50 : 500 },
+        authorize: input => {
+          signal = input.signal
+          return new Promise(() => {})
+        },
+      })
+      const confirmation = createConfirmationGrant(command,{expiresInMs:source === "grant" ? 50 : 500})
+      const result = dispatchCommand(snapshot,command,{confirmation})
+      await vi.advanceTimersByTimeAsync(49)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal?.aborted).toBe(true)
+      expect((await result).validation).toMatchObject({ok:false,code:"confirmation_expired"})
+      expect(vi.getTimerCount()).toBe(0)
+      expect(execute).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it("refuses a stale policy switch during asynchronous authorization", async () => {
     let live: InteractionSnapshot
     const { snapshot, command, execute } = prepare({
@@ -206,6 +273,104 @@ describe("execution boundaries", () => {
       expect(await result).toEqual({ ok: true })
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])("bounds pending read-back and never retries a dispatched write (ledger=%s)", async tracked => {
+    vi.useFakeTimers()
+    try {
+      let release!: (answer: boolean) => void
+      let observer: AbortSignal | undefined
+      const operations = tracked ? new OperationLedger({ scope: "verification", pollMs: 0 }) : undefined
+      const { snapshot, command, execute } = prepare({
+        verificationTimeoutMs: 40,
+        postcondition: ({ signal }) => {
+          observer = signal
+          return new Promise<boolean>(resolve => { release = resolve })
+        },
+      })
+      const pending = dispatchCommand(snapshot, command, { operations })
+      await vi.advanceTimersByTimeAsync(39)
+      expect(observer?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(observer?.aborted).toBe(true)
+      const result = await pending
+      if (operations) {
+        expect(result.requestId).toBeTruthy()
+        expect(operations.get(result.requestId!)?.status).toBe("reconciling")
+        expect((await dispatchCommand(snapshot, command, { operations })).status).toBe("rejected")
+      } else {
+        expect(result).toMatchObject({ ok: false, status: "unverified", verification: { code: "verification_timeout" } })
+      }
+      release(true)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(result.status).toBe(tracked ? "pending" : "unverified")
+      expect(execute).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it("shares the verification deadline across repeated snapshots", async () => {
+    vi.useFakeTimers()
+    try {
+      const { snapshot, command } = prepare()
+      const verify = vi.fn<() => Promise<boolean>>()
+        .mockResolvedValueOnce(false).mockImplementationOnce(() => new Promise(() => {}))
+      const result = waitForCommandPostcondition({
+        command, before: snapshot, targetBefore: snapshot.visibleObjects[0], getSnapshot: () => snapshot,
+        timeoutMs: 25, intervalMs: 16, postcondition: verify,
+      })
+      await vi.advanceTimersByTimeAsync(25)
+      expect(await result).toMatchObject({ok:false, code:"verification_timeout"})
+      expect(verify).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it("does not certify malformed host observations", async () => {
+    for (const value of [undefined, null, "true", { ok: "false" }, { ok: 1 }, {}]) {
+      const { snapshot, command } = prepare({ postcondition: () => value as boolean })
+      expect(await dispatchCommand(snapshot, command)).toMatchObject({
+        ok: false, status: "failed", verification: { ok: false, code: "verification_failed" },
+      })
+    }
+  })
+
+  it("keeps a lost read-back distinct from a failed write and never exposes host exceptions", async () => {
+    for (const tracked of [false, true]) {
+      const { snapshot, command, execute } = prepare({ postcondition: () => true, verificationTimeoutMs: 20 })
+      const operations = tracked ? new OperationLedger({scope:"read-back",pollMs:0}) : undefined
+      const getSnapshot = () => {
+        if (execute.mock.calls.length) throw Error("synthetic-private")
+        return snapshot
+      }
+      const result = await dispatchCommand(snapshot,command,{operations,getSnapshot})
+      expect(JSON.stringify(result)).not.toContain("synthetic-private")
+      if (operations) {
+        expect(result.status).toBe("pending")
+        expect((await dispatchCommand(snapshot,command,{operations})).status).toBe("rejected")
+      } else {
+        expect(result).toMatchObject({ ok:false, status:"unverified", verification:{code:"verification_unavailable"} })
+      }
+      expect(execute).toHaveBeenCalledOnce()
+    }
+    const { snapshot, command } = prepare({ postcondition: () => { throw Error("synthetic-private") } })
+    expect(JSON.stringify(await dispatchCommand(snapshot,command))).not.toContain("synthetic-private")
+  })
+
+  it("rejects out-of-range timers before polling and normalizes synchronous and asynchronous verdicts", async () => {
+    const { snapshot, command } = prepare()
+    const options = { command, before:snapshot, targetBefore:snapshot.visibleObjects[0], getSnapshot:()=>snapshot }
+    const check = vi.fn(() => true)
+    for (const invalid of [Infinity, NaN, 3e9, -1]) {
+      expect((await waitForCommandPostcondition({...options, timeoutMs:invalid, postcondition:check})).ok).toBe(false)
+      expect((await waitForCommandPostcondition({...options, intervalMs:invalid, postcondition:check})).ok).toBe(false)
+    }
+    expect(check).not.toHaveBeenCalled()
+    for (const timeoutMs of [0, 50]) {
+      for (const postcondition of [()=>true, async()=>true, ()=>({ok:true as const}), async()=>({ok:true as const})]) {
+        expect(await waitForCommandPostcondition({...options,timeoutMs,postcondition})).toEqual({ok:true})
+      }
     }
   })
 

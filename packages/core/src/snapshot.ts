@@ -1,3 +1,4 @@
+import { measureContext, type ContextBudget } from "./selection"
 import { needsConfirmation } from "./confirmation"
 import { attachDomainActions } from "./action-registry"
 import { createUnifiedFocus, deriveActiveContext, projectLegacyFocus, type UnifiedFocus } from "./focus"
@@ -46,6 +47,11 @@ export type CreateSnapshotInput = {
 }
 
 export type LlmSnapshotContextOptions = {
+  budget?: ContextBudget
+  actionTerms?: Readonly<Record<string, readonly string[]>>
+  /** Original count for a prefiltered provider input. It cannot lower the observed count. */
+  sourceObjectCount?: number
+  utterance?: string
   maxObjects?: number
   includeRecentEvents?: boolean
   allowedActionIds?: string[]
@@ -203,9 +209,24 @@ export function createLlmSnapshotContext(
 ): LlmSnapshotContext {
   // 中文：限制对象数量可以让 prompt 稳定可控，同时显式告诉模型还有多少对象被省略。
   // English: Limiting object count keeps prompts bounded while explicitly reporting how many objects were omitted.
-  const maxObjects = Math.max(0, options.maxObjects ?? 80)
+  const maxObjects = options.maxObjects ?? 3
+  const priorityActions = new Set<string>()
+  const text = options.utterance?.toLowerCase() ?? ""
+  let longest = 0
+  for (const [id, terms] of Object.entries(options.actionTerms ?? {})) {
+    if (!snapshot.actionSpecs[id]?.modelCallable) continue
+    for (const label of terms) {
+      const term = label.toLowerCase().trim()
+      if (!term || term.length < longest || !text.includes(term)) continue
+      if (term.length > longest) priorityActions.clear()
+      longest = term.length
+      priorityActions.add(id)
+    }
+  }
   const projected = projectSnapshotForModel(snapshot, {
     maxObjects,
+    priorityActions,
+    utterance: options.utterance,
     includeRecentEvents: options.includeRecentEvents,
     includePrimitiveActions: options.includePrimitiveActions,
     allowedActionIds: options.allowedActionIds,
@@ -216,7 +237,9 @@ export function createLlmSnapshotContext(
     ? projected.visibleObjects.find((object) => object.id === projected.page?.id) ?? projected.page
     : undefined
 
-  return {
+  const count = Number.isSafeInteger(options.sourceObjectCount)
+    ? Math.max(snapshot.visibleObjects.length, options.sourceObjectCount!) : snapshot.visibleObjects.length
+  const full: LlmSnapshotContext = {
     snapshotId: projected.snapshotId,
     stateVersion: projected.stateVersion,
     contextEpoch: projected.contextEpoch,
@@ -226,8 +249,8 @@ export function createLlmSnapshotContext(
     focus: projected.focus,
     recentEvents: options.includeRecentEvents ? projected.recentEvents : undefined,
     visibleObjects,
-    objectCount: snapshot.visibleObjects.length,
-    omittedObjectCount: Math.max(0, snapshot.visibleObjects.length - visibleObjects.length),
+    objectCount: count,
+    omittedObjectCount: count - visibleObjects.length,
     actions: Object.values(projected.actionSpecs).map((spec) => ({
       id: spec.id,
       namespace: spec.namespace,
@@ -238,6 +261,66 @@ export function createLlmSnapshotContext(
     })),
     manifest: projected.manifest,
   }
+  function* projections(): Generator<LlmSnapshotContext> {
+    yield full
+    const { recentEvents: _events, session: _session, ...base } = full
+    const manifest = full.manifest && { ...full.manifest, objects: [] }
+    const compact = (obj: LlmSnapshotContextObject) => ({
+      id: obj.id, role: obj.role, type: obj.type, label: obj.label, actions: obj.actions,
+    })
+    const rows = visibleObjects.map(compact)
+    yield { ...base, visibleObjects: rows, manifest }
+    for (let n = rows.length; n > 0; n = n > 4 ? Math.floor(n / 2) : n - 1) {
+      const visible = rows.slice(0, n)
+      const attached = new Set(visible.flatMap(o => o.actions ?? []))
+      const trimmed = {
+        ...base, page: full.page && compact(full.page), visibleObjects: visible,
+        manifest: undefined, actions: full.actions.filter(action => attached.has(action.id)),
+        omittedObjectCount: full.objectCount - n,
+      }
+      const ids = new Set(visible.map(row => row.id))
+      const routes = manifest?.routes.filter(route => ids.has(route.id))
+        .map(({id, label, actionId}) => ({id, label, actionId}))
+      if (routes?.length) yield { ...trimmed, manifest: { routes, actions: [], objects: [] } }
+      yield trimmed
+      // Keep a callable pair intact. Drop duplicate page metadata and structural
+      // attachment rules before considering any read-only fallback.
+      const reduced = {
+        ...trimmed, contextStack: [], page: undefined,
+        focus: full.focus && ids.has(full.focus.objectId) ? full.focus : undefined,
+        actions: trimmed.actions.map(({id,executeScope,risk,requiresConfirmation}) =>
+          ({id,executeScope,risk,requiresConfirmation})),
+      }
+      yield reduced
+      const picks = reduced.actions.filter(a => priorityActions.has(a.id))
+      if (picks.length && picks.length < reduced.actions.length) {
+        yield { ...reduced, actions: picks, visibleObjects: visible.map(row => ({
+          ...row, actions:row.actions?.filter(id => priorityActions.has(id)),
+        })) }
+      }
+    }
+    for (let n = rows.length; n > 0; n = Math.floor(n / 2)) {
+      yield { ...base, contextStack:[], focus:undefined, manifest:undefined, page:undefined,
+        actions:[], visibleObjects:rows.slice(0,n).map(({actions: _actions,...row}) => row),
+        omittedObjectCount:full.objectCount - n }
+    }
+    yield {
+      snapshotId: full.snapshotId, stateVersion: full.stateVersion, contextEpoch: full.contextEpoch,
+      contextStack: [], objectCount: full.objectCount, omittedObjectCount: full.objectCount,
+      actions: [], visibleObjects: [],
+    }
+  }
+  for (const candidate of projections()) {
+    const raw = JSON.stringify(candidate)
+    if (!measureContext(raw, options.budget).fits) continue
+    if (!/[<>]/.test(raw) || measureContext(escapeSnapshot(raw), options.budget).fits) return candidate
+  }
+  throw new RangeError("UI context exceeds budget")
+}
+
+/** Measure and emit the same representation inside the untrusted-data delimiter. */
+export function escapeSnapshot(raw: string) {
+  return raw.replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
 }
 
 function dedupeObjects(objects: InteractionObject[]): InteractionObject[] {

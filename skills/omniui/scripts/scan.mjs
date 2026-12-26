@@ -115,6 +115,12 @@ export function scan(root, config, write = true, observe, wrappers) {
   }
   const routes = new Set(inventory.flatMap((i) => i.routes))
   const rows = previous.public.filter((r) => !r.generated || (r.kind === "Capability" && routes.has(r.page)))
+  // Index the last local draft once. A large rescan should not repeatedly walk
+  // every reviewed control or compare every old row to every new one.
+  const existing = new Map()
+  for (const row of previous.public)
+    if (row.generated && !existing.has(row.id)) existing.set(row.id, row)
+  const destinations = new Set(rows.filter(row => row.kind === "Capability").map(row => row.page))
   // Literal destinations describe navigation, not necessarily the page containing a control.
   for (const item of inventory) {
     const page = pages.get(item.path) ?? (item.routes.length === 1 ? item.routes[0] : undefined)
@@ -122,7 +128,7 @@ export function scan(root, config, write = true, observe, wrappers) {
       const signature = JSON.stringify([item.path, page, control])
       const id = "control-" + hash(signature)
       control.draftId = id
-      const old = previous.public.find((r) => r.generated && r.id === id)
+      const old = existing.get(id)
       rows.push(
         old ?? {
           kind: "Control",
@@ -138,7 +144,7 @@ export function scan(root, config, write = true, observe, wrappers) {
     }
   }
   for (const page of routes)
-    if (!rows.some((x) => x.page === page && x.kind === "Capability"))
+    if (!destinations.has(page))
       rows.push({
         kind: "Capability",
         id: "page-" + hash(page),
@@ -147,7 +153,8 @@ export function scan(root, config, write = true, observe, wrappers) {
         generated: true,
         proof: { reviewed: false },
       })
-  const removed = previous.public.filter((x) => x.generated && !rows.some((r) => r.id === x.id)).map((x) => x.id)
+  const current = new Set(rows.map(row => row.id))
+  const removed = previous.public.filter((x) => x.generated && !current.has(x.id)).map((x) => x.id)
   const relativeRoots = roots.map((base) => relative(dirname(resolve(config)), base) || ".")
   delete previous.scanRoot
   delete previous.scanRoots

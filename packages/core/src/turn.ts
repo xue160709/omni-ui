@@ -241,6 +241,7 @@ export type TurnEvent =
   | (TurnEventPayload & { type: "resolution.completed"; status: "ready" })
   | (TurnEventPayload & { type: "resolution.failed"; status: "rejected" | "failed" })
   | (TurnEventPayload & { type: "clarification.requested"; status: "needs_clarification" })
+  /** Re-enter resolving before advancing to ready (after rechecking the target). */
   | (TurnEventPayload & { type: "clarification.answered"; status: "resolving" | "ready" })
   | (TurnEventPayload & { type: "confirmation.requested"; status: "awaiting_confirmation" })
   | (TurnEventPayload & { type: "confirmation.granted"; status: "ready" })
@@ -320,10 +321,39 @@ export function canTransitionTurn(
 }
 
 export function transitionTurn(turn: InteractionTurn, event: TurnEvent): InteractionTurn {
+  if (event.dispatchPhase && !matchesDispatchPhase(event)) {
+    throw new Error("Illegal turn transition: mismatched dispatch phase")
+  }
   if (!canTransitionTurn(turn.status, event.status) && !canAppendSameStatusPhase(turn, event)) {
     throw new Error(`Illegal turn transition: ${turn.status} -> ${event.status}`)
   }
+  // A dispatcher can synthesize missing phase boundaries when only the
+  // final receipt is available. These notifications carry no business data.
+  if (event.type === "dispatch.phase" && !event.dispatchPhase) {
+    const at = event.at ?? Date.now()
+    if (!["validating", "executing", "verifying"].includes(event.status) || !Number.isFinite(at) || at < turn.updatedAt)
+      throw new Error("Illegal turn transition: invalid synthetic phase")
+    event = { type: "dispatch.phase", status: event.status, at }
+  }
+  if (event.dispatchPhase && turn.status !== event.status) {
+    if (event.dispatchPhase.at < turn.updatedAt || event.dispatchPhase.state !== "started")
+      throw new Error("Illegal turn transition: stale or unstarted phase")
+    // Do not let a phase notification replace an earlier decision, input, or grant.
+    event = { type: "dispatch.phase", status: event.status, at: event.dispatchPhase.at,
+      dispatchPhase: event.dispatchPhase } as TurnEvent
+  }
 
+  if (turn.status === event.status && event.dispatchPhase) {
+    const previous = turn.phaseHistory.at(-1)
+    if (previous?.name === event.dispatchPhase.phase && previous.state) {
+      if (previous.state === event.dispatchPhase.state) return turn
+      if (previous.state !== "started") throw new Error("Illegal turn transition: phase already settled")
+    }
+    if (event.dispatchPhase.at < turn.updatedAt) throw new Error("Illegal turn transition: stale phase")
+    // A phase notification cannot revise the original input, decision or grant.
+    return { ...turn, revision: turn.revision + 1, updatedAt: event.dispatchPhase.at,
+      phaseHistory: appendTurnPhase(turn, { ...event, at: event.dispatchPhase.at }, turn) }
+  }
   const next: InteractionTurn = {
     ...turn,
     revision: turn.revision + 1,
@@ -355,7 +385,19 @@ export function transitionTurn(turn: InteractionTurn, event: TurnEvent): Interac
 }
 
 function canAppendSameStatusPhase(turn: InteractionTurn, event: TurnEvent): boolean {
-  return Boolean(event.dispatchPhase && turn.status === event.status)
+  return turn.status === event.status && matchesDispatchPhase(event)
+}
+
+function matchesDispatchPhase(event: TurnEvent): boolean {
+  const phase = event.dispatchPhase
+  return event.type === "dispatch.phase" && !!phase && Number.isFinite(phase.at) && (
+    (event.status === "validating" && phase.phase === "validation" &&
+      ["started", "passed", "rejected"].includes(phase.state)) ||
+    (event.status === "executing" && phase.phase === "execution" &&
+      ["started", "completed", "failed", "cancelled"].includes(phase.state)) ||
+    (event.status === "verifying" && phase.phase === "verification" &&
+      ["started", "passed", "failed"].includes(phase.state))
+  )
 }
 
 export function isTerminalTurnStatus(status: InteractionTurnStatus): boolean {

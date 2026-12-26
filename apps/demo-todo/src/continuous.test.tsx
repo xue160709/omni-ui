@@ -18,11 +18,15 @@ function openChat() {
   render(<App />)
   fireEvent.click(screen.getByRole("button", { name: "Chatbot" }))
 }
-async function send(input: string) {
+async function send(input: string, expectedControl = "发送") {
   const previous = screen.getByRole("log").querySelectorAll("article").length
   fireEvent.change(screen.getByLabelText("消息"), { target: { value: input } })
   fireEvent.click(screen.getByRole("button", { name: "发送" }))
-  await waitFor(() => expect(screen.getByRole("log").querySelectorAll("article").length).toBeGreaterThanOrEqual(previous + 2))
+  await waitFor(() => {
+    expect(screen.getByRole("log").querySelectorAll("article").length).toBeGreaterThanOrEqual(previous + 2)
+    // The placeholder is already an article. Wait for settlement before reading storage or starting another turn.
+    expect(screen.getByRole("button", { name: expectedControl })).toBeTruthy()
+  })
   return screen.getByRole("log").lastElementChild?.textContent
 }
 const rows = () => JSON.parse(window.localStorage.getItem("todo_items")!)
@@ -227,7 +231,7 @@ describe("offline continuous interaction", () => {
     vi.stubGlobal("fetch", fetch)
     window.localStorage.setItem("siliconflow_api_key", "test-key")
     openChat()
-    await send("请分析我的计划")
+    await send("请分析我的计划", "停止")
     fireEvent.click(screen.getByRole("button", { name: "停止" }))
     expect(fetch.mock.calls[0][1].signal?.aborted).toBe(true)
     await send("把周报改到明天")

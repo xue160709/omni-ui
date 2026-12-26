@@ -2134,7 +2134,7 @@ function ModelMissingTargetHarness() {
   )
 }
 
-function ModelBatchPreflightHarness() {
+function ModelBatchPreflightHarness({partial = false}: {partial?: boolean}) {
   const assistant = useInteractionAssistant({
     modelActionPolicy: {
       mode: "allowlist",
@@ -2182,7 +2182,7 @@ function ModelBatchPreflightHarness() {
                 {
                   status: "resolved",
                   utterance: "完成全部任务",
-                  targetId: "task.item.missing",
+                  targetId: partial ? "task.item.task_2" : "task.item.missing",
                   actionId: "task.complete",
                   confidence: 0.92,
                 },
@@ -2197,6 +2197,12 @@ function ModelBatchPreflightHarness() {
       </button>
       <div data-testid="model-batch-reply">{reply}</div>
       <div data-testid="model-batch-executed">{executed}</div>
+      {partial && [2,3,4,5].map(n => (
+        <MultimodalGroup key={n} id={"task.item.task_" + n} role="list_item" label={"任务" + n}
+          entity={{ type:"task", id:"task_" + n }}>
+          <span>{"任务" + n}</span>
+        </MultimodalGroup>
+      ))}
       <MultimodalGroup
         id="task.item.task_1"
         role="list_item"
@@ -3748,6 +3754,15 @@ describe("MultimodalProvider", () => {
       expect(screen.getByTestId("model-batch-reply").textContent).toBe(
         "true:false:没有找到对应的操作目标"
       )
+      expect(screen.getByTestId("model-batch-executed").textContent).toBe("none")
+    })
+  })
+
+  it("never dispatches just the shown subset for an all-rows model request", async () => {
+    render(<MultimodalProvider><ModelBatchPreflightHarness partial /></MultimodalProvider>)
+    fireEvent.click(screen.getByRole("button", { name:"model batch invalid" }))
+    await waitFor(() => {
+      expect(screen.getByTestId("model-batch-reply").textContent).toContain("true:false:无法核对全部目标")
       expect(screen.getByTestId("model-batch-executed").textContent).toBe("none")
     })
   })

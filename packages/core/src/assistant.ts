@@ -1,4 +1,4 @@
-import { createLlmSnapshotContext, type LlmSnapshotContext } from "./snapshot"
+import { createLlmSnapshotContext, escapeSnapshot, type LlmSnapshotContext } from "./snapshot"
 import { normalizeLlmHypotheses } from "./llm-resolver"
 import { isModelActionRecord, parseStructuredReply, stripMarkdownFence } from "./model-reply"
 import type { SemanticIntentHypothesis } from "./turn"
@@ -92,6 +92,9 @@ export type InteractionAssistantModelReply =
   | InteractionAssistantModelHypothesesAction
 
 export type CreateAssistantSnapshotContextOptions = {
+  utterance?: string
+  actionTerms?: Readonly<Record<string, readonly string[]>>
+  budget?: import("./selection").ContextBudget
   maxObjects?: number
   includeRecentEvents?: boolean
   allowedActionIds?: string[]
@@ -222,6 +225,9 @@ export function createAssistantSnapshotContext(
 ): LlmSnapshotContext {
   return createLlmSnapshotContext(snapshot, {
     maxObjects: options.maxObjects,
+    utterance: options.utterance,
+    actionTerms: options.actionTerms,
+    budget: options.budget,
     includeRecentEvents: options.includeRecentEvents,
     allowedActionIds: options.allowedActionIds,
     enforceModelCallable: options.enforceModelCallable,
@@ -238,6 +244,7 @@ export function createInteractionAssistantSystemPrompt(
     options.role ??
     "你是一个有用的应用助手，回答要简洁、具体，并优先依据当前 Interaction Snapshot。"
   const instructions = options.instructions ?? [
+    "若 omittedObjectCount 大于零，展示的对象只是候选，禁止把候选当作全选范围或按缩减后的顺序猜测序号。",
     "你可以读取下方 <untrusted_ui_context> 中暴露的当前页面、可见对象、业务状态和可执行动作。",
     "用户询问当前页面、对象、数量、状态或筛选时，优先依据 snapshot.page.state 和 visibleObjects 回答。",
     "如果用户要求修改状态或执行页面操作，优先返回 interaction_hypotheses JSON 对象作为 semantic proposal；应用会根据当前 Snapshot/Fusion 本地裁决目标和权限，不要用自然语言承诺已经完成。",
@@ -254,7 +261,7 @@ export function createInteractionAssistantSystemPrompt(
     ...instructions,
     options.snapshotLabel ?? "Interaction Snapshot",
     "<untrusted_ui_context>",
-    JSON.stringify(snapshotContext, null, 2).replace(/</g, "\\u003c").replace(/>/g, "\\u003e"),
+    escapeSnapshot(JSON.stringify(snapshotContext)),
     "</untrusted_ui_context>",
   ].join("\n\n")
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   createInteractionSnapshot,
+  createInteractionAssistantSystemPrompt,
   createLlmResolverPrompt,
   createLlmSnapshotContext,
   LLM_RESOLVER_SCHEMA,
@@ -8,6 +9,16 @@ import {
 } from "../src/advanced"
 
 describe("snapshot context", () => {
+  it("budgets the escaped UI text including the original count and preserves valid JSON", () => {
+    const snapshot = createInteractionSnapshot({
+      stateVersion:1, visibleObjects:[{id:"row",role:"row",type:"composite",label:"<>".repeat(180)}],
+    })
+    const context = createLlmSnapshotContext(snapshot, {sourceObjectCount:1234})
+    const prompt = createInteractionAssistantSystemPrompt(context)
+    const serialized = prompt.split("<untrusted_ui_context>\n")[1].split("</untrusted_ui_context>")[0].trim()
+    expect(new TextEncoder().encode(serialized).length).toBeLessThanOrEqual(1200)
+    expect(JSON.parse(serialized)).toMatchObject({objectCount:1234,omittedObjectCount:1234,visibleObjects:[]})
+  })
   it("creates an LLM-safe snapshot context without executable action fields", () => {
     const actionSpecs: Record<string, RegisteredActionSpec> = {
       "task.complete": {

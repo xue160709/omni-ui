@@ -8,6 +8,40 @@ import { useAiBridge } from "../src/ai-bridge"
 afterEach(cleanup)
 
 describe("host application boundaries", () => {
+  it("binds a chat reply to its disclosed candidate set, including direct IDs and semantic proposals", async () => {
+    let chat!: ReturnType<typeof useAssistantConversation>
+    const execute = vi.fn(() => ({status:"changed" as const}))
+    const prompts: string[] = []
+    function Page() {
+      useInteractionActions({namespace:"note", actions:{ "note.read": {
+        attachTo:{entityType:"note"}, executeScope:"object", risk:"low", modelCallable:true, execute,
+      } }})
+      chat = useAssistantConversation({
+        assistantOptions:{localFastPath:{mode:"off"}, modelActionPolicy:{mode:"all",allowDomainActions:true}},
+        async callModel(messages) {
+          prompts.push(messages[0].content)
+          return JSON.stringify(prompts.length === 2
+            ? {type:"interaction_hypotheses",hypotheses:[{actionHint:"note.read",intent:"note.read",
+                targetReference:{kind:"explicit_id",objectId:"item8"},confidence:1}]}
+            : {type:"interaction_action",resolution:{status:"resolved",targetId:"item8",actionId:"note.read",confidence:1}})
+        },
+      })
+      return <>{Array.from({length:8},(_,i) => (
+        <MultimodalGroup id={"item"+(i+1)} key={i} label={"记录"+(i+1)} role="row" entity={{type:"note",id:String(i)}}>
+          <span>{"记录"+(i+1)}</span>
+        </MultimodalGroup>
+      ))}</>
+    }
+    render(<MultimodalProvider><Page /></MultimodalProvider>)
+    for (const text of ["读取记录","请读取记录"]) {
+      await act(async () => { await chat.submitMessage(text) })
+      expect(prompts.at(-1)).not.toContain("item8")
+      expect(execute).not.toHaveBeenCalled()
+    }
+    await act(async () => { await chat.submitMessage("读取记录8") })
+    expect(prompts.at(-1)).toContain("item8")
+    expect(execute).toHaveBeenCalledOnce()
+  })
   it("retains default confirmation rules with a partial model policy", async () => {
     let assistant!: ReturnType<typeof useInteractionAssistant>
     const execute = vi.fn(() => ({ status: "changed" as const }))

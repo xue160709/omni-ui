@@ -1,5 +1,9 @@
+import { authorizationTurns } from "./selection.mjs"
+
 // One instance per authorized host session. Never send this object or its callbacks to a model.
-export function liveContext(snapshot, lookup) {
+export function liveContext(snapshot, lookup, { fields = ["label"] } = {}) {
+  const keys = fields.filter(key => typeof key === "string" && /^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) &&
+    !/^(id|version|constructor|prototype)$|password|secret|token|cookie|authorization|credential|api_?key/i.test(key))
   let current,
     versions = new Map()
   const validate = (frame) => {
@@ -57,80 +61,118 @@ export function liveContext(snapshot, lookup) {
         !(Number.isSafeInteger(item.version) || (typeof item.version === "string" && item.version.trim()))
       )
         throw Error("target missing")
-      const { label, due, version } = item
-      if ((label != null && typeof label !== "string") || (due != null && typeof due !== "string"))
-        throw Error("invalid target")
-      return { id, label, due, version }
+      const target = { id, version: item.version }
+      for (const key of keys) {
+        if (!Object.hasOwn(item, key) || item[key] == null) continue
+        const v = item[key]
+        if (!(typeof v === "string" || typeof v === "boolean" || Number.isFinite(v))) throw Error("invalid target")
+        target[key] = v
+      }
+      return target
     })
   }
   return { read }
 }
 
-export function voice(startTurn) {
-  let active, pending
-  function stop() {
-    active?.cancel()
-    pending?.cancel()
-    active = pending = undefined
-  }
+// Bind these callbacks at speech start. A microphone name is not an utterance ID.
+export function voice(startTurn, { finalTimeoutMs = 30000, requireStop = false } = {}) {
+  if (typeof requireStop !== "boolean") throw new TypeError("invalid stop policy")
+  if (!Number.isSafeInteger(finalTimeoutMs) || finalTimeoutMs < 1 || finalTimeoutMs > 2147483647)
+    throw new RangeError("invalid final timeout")
+  let active
+  const cancel = () => active?.cancel()
   return {
+    cancel,
     start(source) {
-      stop()
-      active = startTurn(source)
-    },
-    interim(source, text) {
-      if (active?.source === source) return text
-    },
-    stop,
-    final(source, text) {
-      if (!active || active.source !== source) return
-      const turn = active
-      active = undefined
-      pending = turn
-      return (async () => {
-        try {
-          return await turn.submit(text)
-        } finally {
-          if (pending === turn) pending = undefined
-        }
-      })()
+      cancel()
+      const turn = startTurn(source)
+      let draining = false, submitted = false, timer, deadline
+      const handle = Object.freeze({
+        interim(text) {
+          if (active === handle && !draining) return text
+        },
+        // End audio capture but accept the recognizer's final once.
+        stop() {
+          if (active !== handle || draining) return
+          draining = true
+          deadline = Date.now() + finalTimeoutMs
+          timer = setTimeout(() => handle.cancel(), finalTimeoutMs)
+          timer.unref?.()
+        },
+        cancel() {
+          if (active !== handle) return
+          active = undefined
+          clearTimeout(timer)
+          turn.cancel()
+        },
+        final(text) {
+          if (active !== handle || submitted || (requireStop && !draining)) return
+          if (deadline !== undefined && Date.now() >= deadline) {
+            handle.cancel()
+            return
+          }
+          clearTimeout(timer)
+          submitted = draining = true
+          return (async () => {
+            let outcome
+            try {
+              outcome = await turn.submit(text)
+              // Do not return an obsolete preview to the next window. Keep
+              // an already-dispatched request observable for reconciliation.
+              if (active !== handle && outcome?.status !== "stale") {
+                if (typeof outcome?.requestId === "string" && outcome.requestId)
+                  return { status: "detached", requestId: outcome.requestId }
+                return
+              }
+              return outcome
+            } finally {
+              // A returned preview is still pending. Cancellation or a new
+              // utterance must revoke its approval even after submit resolved.
+              if (active === handle && outcome?.status !== "needs_confirmation") active = undefined
+            }
+          })()
+        },
+      })
+      active = handle
+      return handle
     },
   }
 }
 
 export function operations(host) {
-  let current
+  const turns = authorizationTurns()
   const capture = () => JSON.stringify(host.snapshot())
-  function cancel() {
-    current = undefined
-  }
   function begin() {
-    const token = { id: crypto.randomUUID(), anchor: capture(), expires: Date.now() + 30000 }
-    current = token
-    const valid = () => current === token && token.anchor === capture() && Date.now() < token.expires
+    const turn = turns.begin()
+    const token = { id: crypto.randomUUID(), anchor: capture() }
+    const valid = () => {
+      try { return turn.current() && token.anchor === capture() && turn.current() }
+      catch { return false }
+    }
     return {
-      cancel() {
-        if (current === token) cancel()
-      },
+      cancel: turn.cancel,
       async propose(input) {
         if (!valid() || token.used) return { status: "stale" }
         token.used = true
         const proposal = structuredClone(input)
-        if (!(await host.authorize(proposal)) || !valid()) return { status: valid() ? "denied" : "stale" }
+        const authorized = () => turn.authorize(signal => host.authorize(proposal, signal))
+        if (!await authorized()) return { status: turn.current() ? "denied" : "stale" }
+        if (!valid()) return { status: "stale" }
         const plan = host.resolve(proposal)
+        if (!valid()) return { status: "stale" }
         if (!plan) return { status: "clarify" }
         const sealed = JSON.stringify(plan)
         async function commit() {
           if (!valid() || token.committing) return { status: "stale" }
           token.committing = true
-          if (!(await host.authorize(proposal))) return { status: "denied" }
-          if (!valid() || JSON.stringify(host.resolve(proposal)) !== sealed) return { status: "stale" }
+          if (!await authorized()) return { status: turn.current() ? "denied" : "stale" }
+          if (!valid() || JSON.stringify(host.resolve(proposal)) !== sealed || !valid()) return { status: "stale" }
           const requestId = token.id
           try {
             const result = await host.commit(requestId, JSON.parse(sealed), token.anchor)
             if (!validAfterWrite()) return { status: "detached", requestId }
             return {
-              status: result?.requestId === requestId && result.committed ? "changed" : "unverified",
+              status: result?.requestId === requestId && result.committed === true ? "changed" : "unverified",
               requestId,
             }
           } catch {
@@ -138,19 +180,18 @@ export function operations(host) {
           }
         }
         function validAfterWrite() {
-          return current === token && host.inScope(JSON.parse(token.anchor))
+          try { return turn.attached() && host.inScope(JSON.parse(token.anchor)) === true && turn.attached() }
+          catch { return false }
         }
         if (plan.confirm === false) return commit()
         return {
           status: "needs_confirmation",
           preview: JSON.parse(sealed),
           approve: commit,
-          cancel: () => {
-            if (current === token) cancel()
-          },
+          cancel: turn.cancel,
         }
       },
     }
   }
-  return { begin, cancel }
+  return { begin, cancel: turns.cancel }
 }

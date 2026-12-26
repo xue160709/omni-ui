@@ -4,7 +4,7 @@
   {"kind":"Capability","id":"orders","label":"历史订单","page":"/account/orders","search":"product,from,to","returns":"product,eligible","proof":{"reviewed":true}},
   {"kind":"Capability","id":"support","label":"售后","page":"/support","input":"订单引用","returns":"service","proof":{"reviewed":true}},
   {"kind":"Capability","id":"files","label":"文件","page":"/files","search":"from,to,timeZone,cursor,limit","returns":"title,modifiedAt","proof":{"reviewed":true}},
-  {"kind":"Template","id":"todo","label":"一行一件待办","page":"/tasks","key":"业务ID","selection":"单选或多选","proof":{"reviewed":true}},
+  {"kind":"Template","id":"todo","label":"一行一件待办","page":"/tasks","key":"业务ID","selection":"单选或多选","fields":"due","proof":{"reviewed":true}},
   {"kind":"Action","id":"todo.move","ref":"todo","input":"due:周五或周六","effect":"改变日期","confirm":"none","visibility":"conditional","proof":{"reviewed":true}},
   {"kind":"Action","id":"todo.archive","ref":"todo","effect":"移出活动列表","confirm":"required","visibility":"conditional","proof":{"reviewed":true}},
   {"kind":"Action","id":"notify","ref":"todo","effect":"改变日期并通知参与人","confirm":"required","visibility":"conditional","proof":{"reviewed":true}},

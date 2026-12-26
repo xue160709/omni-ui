@@ -47,4 +47,22 @@ for (const [module, resolution] of [["ESNext", "Bundler"], ["NodeNext", "NodeNex
   ], { ...options, cwd: directory })
   console.log("Packed consumer typecheck passed:", resolution)
 }
+// The Electron fixture starts from CommonJS. Type-checking an ESM renderer
+// alone won't catch a loader that rewrites the SDK import to require().
+writeFileSync(join(directory, "desktop.cts"), `
+async function main() {
+  const { splitReorderDestination, extractOrdinal } = await import("@xue160709/omni-ui-core/advanced")
+  const { useAiBridge } = await import("@xue160709/omni-ui-react/ai-bridge")
+  const request = "把第20条排到第一位"
+  if (splitReorderDestination(request)?.position !== 1 || extractOrdinal(request) !== 20 ||
+      typeof useAiBridge !== "function") throw Error("Desktop SDK import or rank resolution failed")
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })
+`)
+execFileSync(process.execPath, [
+  resolve("node_modules/typescript/bin/tsc"), "--strict", "--target", "ES2022",
+  "--module", "NodeNext", "--moduleResolution", "NodeNext", "--types", "node,react,react-dom", "desktop.cts",
+], { ...options, cwd: directory })
+execFileSync(process.execPath, ["desktop.cjs"], { ...options, cwd: directory })
+console.log("Packed desktop consumer passed: CommonJS with native dynamic import")
 console.log("Verified release tarballs:", directory)

@@ -6,15 +6,15 @@
 
 ```sh
 tool=.agents/skills/omniui/scripts/cli.mjs
-node "$tool" scan --config inventory.json src
+node "$tool" --brief scan --config inventory.json src
 node "$tool" audit inventory.json adapter.json private/report.json
 # 运行宿主测试，按 features[].binding 关联证据，重新生成报告
 node "$tool" audit inventory.json adapter.json private/report.json
 node "$tool" audit inventory.json adapter.json private/report.json --check
-node "$tool" layers inventory.json adapter.json dist
-node "$tool" layers inventory.json adapter.json dist --check
-node "$tool" summary dist
-node "$tool" read dist 设置
+node "$tool" --brief layers inventory.json adapter.json dist
+node "$tool" --brief layers inventory.json adapter.json dist --check
+node "$tool" overview dist
+node "$tool" overview dist 设置
 node .agents/skills/omniui/examples/check-audit.mjs
 ```
 

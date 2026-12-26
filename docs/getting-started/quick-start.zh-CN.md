@@ -7,7 +7,7 @@
 在 React 项目中安装 SDK。
 
 ```bash
-npm install @xue160709/omni-ui-react@0.3.0
+npm install @xue160709/omni-ui-react@0.4.0
 ```
 
 如果需要从源码验证本地包，可在 OmniUI 仓库根目录运行以下命令。

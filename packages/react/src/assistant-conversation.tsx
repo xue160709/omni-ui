@@ -2,6 +2,7 @@ import {
   parseInteractionAssistantModelReply,
   pruneUnifiedFocus,
   type InteractionSnapshot,
+  type LlmSnapshotContext,
   type ResolvedInteraction,
   redactInteractionState,
   stableStringify,
@@ -355,10 +356,12 @@ export function useAssistantConversation(
 
       const pendingId = `assistant_${nextMessageId.current++}`
       const requestSnapshot = interaction.getSnapshot()
+      let disclosed: LlmSnapshotContext | undefined
       const apiMessages = assistant.createChatMessages(
         baseMessages
           .filter((item) => item.state !== "sending" && item.state !== "error")
-          .map((item): AssistantChatMessage => ({ role: item.role, content: item.content }))
+          .map((item): AssistantChatMessage => ({ role: item.role, content: item.content })),
+        view => { disclosed = view }
       )
 
       setMessages((current) => [
@@ -393,7 +396,7 @@ export function useAssistantConversation(
               stableStringify(current.visibleObjects) !== stableStringify(requestSnapshot.visibleObjects)))) {
           throw new Error("界面或操作目标已变化，请重新发起指令。")
         }
-        const modelInteraction = await assistant.trySubmitModelReply(content, trimmed)
+        const modelInteraction = await assistant.trySubmitModelReply(content, trimmed, {}, disclosed)
         if (!mounted.current || signal.aborted) return
         for (const result of modelInteraction.results ?? [modelInteraction.result]) {
           if (result?.dispatch) optionsRef.current.onDispatch?.(result.dispatch)

@@ -19,6 +19,7 @@ export type UseVoiceAdapterOptions = {
 export type VoiceAdapterController = {
   start: (options?: { signal?: AbortSignal }) => Promise<void>
   stop: () => Promise<void>
+  cancel: () => void
 }
 
 // 中文：VoiceAdapter 是 ASR 厂商与 Runtime 的 seam；partial 只预览，final 默认提交。
@@ -40,6 +41,7 @@ export function useVoiceAdapter(
     owner: VoiceAdapter
     cancel: () => void
     stopping: boolean
+    drained: boolean
   } | null>(null)
 
   const release = React.useCallback(() => {
@@ -67,6 +69,7 @@ export function useVoiceAdapter(
         revision: interactionRef.current.getSnapshot().voiceRevision,
         owner: adapter,
         stopping: false,
+        drained: false,
         cancel() {
           signal?.removeEventListener("abort", abort)
           controller.abort()
@@ -78,7 +81,7 @@ export function useVoiceAdapter(
         await adapter.start({
           signal: controller.signal,
           onSpeechStart: () => {
-            if (session.current === current && !controller.signal.aborted) {
+            if (session.current === current && !current.stopping && !controller.signal.aborted) {
               current.revision = interactionRef.current.getSnapshot().voiceRevision
             }
           },
@@ -89,13 +92,17 @@ export function useVoiceAdapter(
         throw error
       }
     },
+    cancel: release,
     stop: async () => {
       if (!adapter || activeAdapter.current !== adapter) return
       // A normal stop can flush a final. Keep the signal live until disposal.
-      if (session.current?.owner === adapter) session.current.stopping = true
+      if (session.current?.owner === adapter) {
+        if (session.current.stopping) return
+        session.current.stopping = true
+      }
       await adapter.stop()
     },
-  }), [adapter])
+  }), [adapter, release])
 
   React.useEffect(() => {
     if (!adapter) return undefined
@@ -110,6 +117,10 @@ export function useVoiceAdapter(
       unsubscribe = adapter.subscribe(input => {
         if (!valid()) return
         if (current) {
+          if (current.stopping) {
+            if (current.drained || input.kind !== "final") return
+            current.drained = true
+          }
           input = { ...input, voiceRevision: current.revision }
           if (input.kind === "final") current.revision = interactionRef.current.getSnapshot().voiceRevision
         }

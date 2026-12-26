@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   adaptLegacyIntentResolver, createConfiguredRuleResolver, createInteractionSnapshot,
-  createInteractionTurn, createSnapshotAnchor, createUnifiedFocus, extractOrdinal,
+  createInteractionTurn, createSnapshotAnchor, createUnifiedFocus, extractOrdinal, hasUnsupportedOrdinal,
   resolveInteractionTurn, resolveUtterance, resolveWithResolvers, ruleResolver, setSemanticFocus,
   createLlmResolver, normalizeLlmOutput, normalizeLlmHypotheses, parseInteractionAssistantModelReply,
   type InteractionSnapshot, type IntentResolver,
@@ -217,6 +217,21 @@ describe("local references and resolver agreement", () => {
     })
     expect(rule.resolve({ utterance: "把周报移到第一项", snapshot: tasks(["预算", "周报"]) }))
       .toMatchObject({ targetId: "t2" })
+  })
+
+  it("separates requested rank from the original row and rejects malformed or compound ranks", () => {
+    for (const text of ["请把日报排到第一位", "把这个放到第一位", "移动至第3个位置", "排在第十名"]) {
+      expect(extractOrdinal(text), text).toBeUndefined()
+      expect(hasUnsupportedOrdinal(text), text).toBe(false)
+      expect(resolveUtterance(text, tasks(["预算", "日报"])).targetId, text).not.toBe("t1")
+    }
+    for (const text of ["把第2条排到第1位", "把第二个放在第一位", "把第二项移到第3项", "选中第二位", "切换到第二个"]) {
+      expect(extractOrdinal(text), text).toBe(2)
+      expect(hasUnsupportedOrdinal(text), text).toBe(false)
+    }
+    for (const text of ["把第2条移到第零位", "把日报排到第一、二位", "把日报排到第一位再删除第二条", "把第1项和第2项排到第3位"]) {
+      expect(hasUnsupportedOrdinal(text), text).toBe(true)
+    }
   })
 
   it("does not promote a clarification or let losing suggestions replace a selected target", async () => {

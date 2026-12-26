@@ -67,6 +67,7 @@ export type PolicyAdapter = (input: {
   command: CommandEnvelope
   candidate?: ResolvedInteraction
   utterance?: string
+  signal?: AbortSignal
 }) => PolicyAdapterDecision | Promise<PolicyAdapterDecision>
 
 export async function dispatchCommand(
@@ -300,7 +301,7 @@ export async function dispatchCommand(
 }
 
 type ValidationOptions = Pick<DispatchCommandOptions,
-  "candidate" | "utterance" | "confirmation" | "confirmedParams" | "allowIrrelevantAnchorStateDrift" | "policyAdapter">
+  "candidate" | "utterance" | "confirmation" | "confirmedParams" | "allowIrrelevantAnchorStateDrift" | "policyAdapter" | "signal">
 
 export function validateCommand(
   snapshot: InteractionSnapshot,
@@ -310,20 +311,77 @@ export function validateCommand(
   return validateForDispatch(snapshot, command, options)
 }
 
-async function validateForDispatch(
+function validateForDispatch(
+  snapshot: InteractionSnapshot,
+  command: CommandEnvelope,
+  options: ValidationOptions,
+  onParsed?: (params: Record<string, unknown>) => void
+): Promise<ValidationResult> {
+  if (options.signal?.aborted)
+    return Promise.resolve({ ok: false, code: "turn_inactive", reason: "操作已取消" })
+  const spec = command.kind === "domain" ? snapshot.actionSpecs[command.actionId] : undefined
+  const deadline = options.confirmation && needsConfirmation(spec)
+    ? Math.min(command.createdAt + (spec?.confirmation?.expiresInMs ?? 30_000), options.confirmation.expiresAt ?? Infinity)
+    : undefined
+  if ((!spec?.authorize && !options.policyAdapter) || (!options.signal && deadline === undefined))
+    return checkPolicies(snapshot, command, options, onParsed)
+  return awaitPolicies(options.signal, deadline, signal =>
+    checkPolicies(snapshot, command, { ...options, signal }, onParsed))
+}
+
+// This race is only for side-effect-free validation. Never race a submitted
+// execution against cancellation or report an unknown write as cancelled.
+async function awaitPolicies(
+  parent: AbortSignal | undefined, deadline: number | undefined,
+  check: (signal: AbortSignal) => Promise<ValidationResult>,
+): Promise<ValidationResult> {
+  if (parent?.aborted) return { ok: false, code: "turn_inactive", reason: "操作已取消" }
+  const controller = new AbortController()
+  let stop!: () => void
+  const interrupted = new Promise<ValidationResult>(resolve => {
+    stop = () => {
+      resolve(parent?.aborted
+        ? { ok: false, code: "turn_inactive", reason: "操作已取消" }
+        : { ok: false, code: "confirmation_expired", reason: "确认已过期，请重新确认" })
+      controller.abort()
+    }
+  })
+  parent?.addEventListener("abort", stop, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const schedule = () => {
+    if (deadline === undefined || !Number.isFinite(deadline)) return
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) stop()
+    else timer = setTimeout(schedule, Math.min(remaining, 2_147_483_647))
+  }
+  try {
+    schedule()
+    if (controller.signal.aborted) return interrupted
+    return await Promise.race([interrupted, check(controller.signal)])
+  } finally {
+    clearTimeout(timer)
+    parent?.removeEventListener("abort", stop)
+  }
+}
+
+async function checkPolicies(
   snapshot: InteractionSnapshot,
   command: CommandEnvelope,
   options: ValidationOptions,
   onParsed?: (params: Record<string, unknown>) => void
 ): Promise<ValidationResult> {
   const validation = await validateCommandContent(snapshot, command, options, onParsed)
-  if (!validation.ok || !options.policyAdapter) return validation
-  const policy = await options.policyAdapter({
-    snapshot, command, candidate: options.candidate, utterance: options.utterance,
-  })
-  return policy.ok === true
-    ? { ok: true }
-    : { ok: false, code: policy.code ?? "policy_denied", reason: policy.reason }
+  if (!validation.ok || !options.policyAdapter || options.signal?.aborted) return validation
+  try {
+    const policy = await options.policyAdapter({
+      snapshot, command, candidate: options.candidate, utterance: options.utterance, signal: options.signal,
+    })
+    return policy.ok === true
+      ? { ok: true }
+      : { ok: false, code: policy.code ?? "policy_denied", reason: policy.reason }
+  } catch {
+    return { ok: false, code: "policy_denied", reason: "未能核实当前策略" }
+  }
 }
 
 async function validateCommandContent(
@@ -489,15 +547,22 @@ async function validateCommandContent(
   }
 
   if (spec.authorize) {
-    const authorization = await spec.authorize({
-      actionId: spec.id,
-      command,
-      turnId: command.turnId,
-      target,
-      snapshot,
-      candidate: options.candidate,
-      utterance: options.utterance,
-    })
+    if (options.signal?.aborted) return { ok: false, code: "turn_inactive", reason: "操作已取消" }
+    let authorization: boolean | ValidationResult
+    try {
+      authorization = await spec.authorize({
+        actionId: spec.id,
+        command,
+        turnId: command.turnId,
+        target,
+        snapshot,
+        signal: options.signal,
+        candidate: options.candidate,
+        utterance: options.utterance,
+      })
+    } catch {
+      return { ok: false, code: "authorization_denied", reason: "未能核实操作权限" }
+    }
 
     if (authorization !== true && !(authorization && typeof authorization === "object" &&
         typeof authorization.ok === "boolean")) {

@@ -1,4 +1,4 @@
-import type { InteractionObject } from "./types"
+import type { InteractionObject, InteractionSnapshot } from "./types"
 
 /** A virtual record and its rendered row represent one business entity. Keep distinct rows ambiguous. */
 export function preferRenderedEntities(objects: InteractionObject[]): InteractionObject[] {
@@ -26,17 +26,35 @@ export function parseOrdinalNumber(text: string): number | undefined {
   return tens ? (digits[tens[1]] ?? 1) * 10 + (digits[tens[2]] ?? 0) : undefined
 }
 
+/** “把第十条排到第一位” names row ten. The rank belongs to the result, not the selector.
+ * Keep malformed/compound destinations distinguishable from sentences without a move. */
+export function splitReorderDestination(text: string) {
+  if (!text.includes("第")) return
+  const verb = /(?:排列|排|放置|放|移动|移|挪动|挪|调整|调)\s*(?:到|至|在)\s*第\s*(?=[0-9零〇一二两三四五六七八九十百千万亿])/.exec(text)
+  if (!verb) return
+  const tail = text.slice(verb.index + verb[0].length)
+  const rank = /^([0-9零〇一二两三四五六七八九十百千万亿]+)\s*(?:个?位置|位|名|条|项|行|个)?(?:吧|一下)?[。！!\s]*$/.exec(tail)
+  return { source: text.slice(0, verb.index), position: rank ? parseOrdinalNumber(rank[1]) : undefined }
+}
+
 export function extractOrdinal(text: string): number | undefined {
-  const matches = [...text.matchAll(/第\s*([0-9零〇一二两三四五六七八九十百千万亿]+)/g)]
-  if (matches.length !== 1) return undefined
-  const [match] = matches
-  const rest = text.slice((match.index ?? 0) + match[0].length)
+  if (!text.includes("第")) return undefined
+  const move = splitReorderDestination(text)
+  if (move && !move.position) return undefined
+  if (move) text = move.source
+  const ordinal = /第\s*([0-9零〇一二两三四五六七八九十百千万亿]+)/
+  const match = ordinal.exec(text)
+  if (!match) return undefined
+  const rest = text.slice(match.index + match[0].length)
+  if (ordinal.test(rest)) return undefined
   if (/^\s*(?:[.．点、,，和及至到～~-])\s*[0-9零〇一二两三四五六七八九十百千万亿]/.test(rest)) return undefined
   return parseOrdinalNumber(match[1])
 }
 
 export function hasUnsupportedOrdinal(text: string): boolean {
   if (!/第\s*[0-9零〇一二两三四五六七八九十百千万亿]/.test(text)) return false
+  const move = splitReorderDestination(text)
+  if (move) return !move.position || hasUnsupportedOrdinal(move.source)
   const compact = text.replace(/\s+/g, "")
   // A position within a subset, or a number inside a title, is not an absolute row index.
   if (/(?:已|未|待)完成的?(?:任务|事项|条目|待办|记录|项目|第)/.test(compact) ||
@@ -46,6 +64,13 @@ export function hasUnsupportedOrdinal(text: string): boolean {
 
 export function ordinalMatches(objects: InteractionObject[], ordinal: number): InteractionObject[] {
   if (!Number.isSafeInteger(ordinal) || ordinal < 1) return []
+  // Two lists do not form one longer list. Scope the input first or ask which list.
+  let firstRow: InteractionObject | undefined
+  for (const object of objects) {
+    if (!isListRow(object)) continue
+    firstRow ??= object
+    if (firstRow.parent !== object.parent || firstRow.entity?.type !== object.entity?.type) return []
+  }
   if (objects.some(object => typeof object.state?.index === "number")) {
     return objects.filter(object => object.state?.index === ordinal)
   }
@@ -53,10 +78,52 @@ export function ordinalMatches(objects: InteractionObject[], ordinal: number): I
   return named.length ? named : objects.slice(ordinal - 1, ordinal)
 }
 
+const isListRow = (object: InteractionObject) =>
+  object.role === "list_item" || object.role === "listitem" || object.role === "row"
+
+export const hasSetReference = (text: string) =>
+  /全部|所有|全选|每一?(?:个|项|条|行)|\ball\b/i.test(text)
+
+export const hasSelectionReference = (text: string) =>
+  /选中(?:的|项)|所选|勾选的|已选|\bselected\b/i.test(text)
+
+/** Validate against the original order. A ranked or shortened model projection cannot supply it. */
+export function conflictsWithOrdinal(
+  text: string, target: InteractionObject, rows: InteractionObject[], focus?: InteractionSnapshot["unifiedFocus"]
+): boolean {
+  if (!isListRow(target) || !text.includes("第")) return false
+  const move = splitReorderDestination(text)
+  if (move) {
+    if (!move.position || isNegativeOrQuestion(text)) return true
+    const source = move.source.replace(/[\s“”「」"']/g, "").replace(/^(?:麻烦|请|帮我|帮忙|给我)*(?:把|将)?/, "")
+    // A missing name cannot be repaired by guessing the first (or only) row.
+    if (/^(?:这个|那个|该项|它|这条|那条|选中的?|所选项?)?$/.test(source)) {
+      const ids = new Set(focus?.selectedObjectIds)
+      if (focus?.semanticFocus) ids.add(focus.semanticFocus.objectId)
+      return ids.size !== 1 || !ids.has(target.id)
+    }
+    if (!/^第[0-9零〇一二两三四五六七八九十百千万亿]+(?:个|条|行|项|位)?$/.test(source)) {
+      const named = preferRenderedEntities(rows.filter(isListRow)).filter(row =>
+        [row.label, ...(row.aliases ?? [])].some(name => name && name.replace(/\s/g, "") === source))
+      return named.length !== 1 || named[0].id !== target.id
+    }
+  }
+  const index = extractOrdinal(text)
+  if (hasUnsupportedOrdinal(text)) {
+    // A complete title may contain a number, e.g. “第二季度报告”.
+    return !(target.label && text.includes(target.label) && hasUnsupportedOrdinal(target.label))
+  }
+  if (!index) return false
+  const matches = ordinalMatches(preferRenderedEntities(rows.filter(isListRow)), index)
+  return matches.length !== 1 || matches[0].id !== target.id
+}
+
 export function isNegativeOrQuestion(text: string): boolean {
   const compact = text.replace(/\s+/g, "")
   if (/^(?:(?:please|i|we|can you|could you)\s+)*(?:do\s+not|don['’]t|never|not|what\s+(?:if|happens|would)|how\s+(?:to|do|can)|should\s+i)\b/i.test(text.trim())) return true
   if (/(?:吗|么|呢|[?？])[。！!?？]*$/.test(compact)) return true
+  // Transcription often drops the question mark. Keep quoted search payloads intact.
+  if (/(?:什么(?:意思|含义|用途|作用)|是(?:干|做|用来做)什么的|是啥(?:意思|用途)|支持哪些(?:范围|操作|功能))(?:呀|啊|呢)?[。！!]*$/.test(compact)) return true
   if (/(?:怎么|怎样|如何|是否|为什么|能否|能不能|可不可以|是不是|难道|有什么|会发生什么)/.test(compact) ||
       /(?:的步骤|的方法|的教程|的办法|的示例|的后果|失败了?|成功了|没反应)[。！!]*$/.test(compact)) return true
 

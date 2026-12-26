@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 · 2026-12-26
+
+[Migration from 0.3.x](docs/release.md#upgrading-from-03x) · Protocol 1.0
+
+- Generate a browsable public interface tree and a local voice index from one definition. Verify both projections and audit coverage per target.
+- Support one reviewed navigation vocabulary for speech recognition errors. Keep selection and confirmation bound to the current target.
+- Bound AI Bridge context and tighten checks for stale targets, timeouts and action results.
+- Remove the shadcn package from the release. React pins Core 0.4.0.
+
 ## 0.3.0 · 2026-12-22
 
 [Migration from 0.2.x](docs/release.md#upgrading-from-02x) · Protocol 1.0

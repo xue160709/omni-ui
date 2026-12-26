@@ -1,4 +1,5 @@
 import * as React from "react"
+import * as runtime from "../src/runtime"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
@@ -212,6 +213,7 @@ describe("useAiBridge", () => {
       "",
       "不要把写周报改到周五",
       "能否把写周报改到周五？",
+      "把写周报改到周五是什么意思",
       "改第二项到周五",
       "改第十一项到周五",
       point,
@@ -766,5 +768,78 @@ describe("useAiBridge", () => {
     expect(result.message).toBeUndefined()
     expect(result.effectId).toBeUndefined()
     expect(w.bridge.getReceipt(result.requestId!)).toEqual(result)
+  })
+})
+
+describe("bounded bridge selectors", () => {
+  const proposal = (selector: unknown) => ({action: "todo.move", selector, params:{due:"周五"}})
+  it("resolves an exact query, a presentation ordinal and a selection locally", async () => {
+    const w = setup()
+    expect((await w.propose(proposal({kind:"query",text:"写周报"}))).status).toBe("committed")
+    expect((await w.propose(proposal({kind:"ordinal",index:2}), "把第二项改到周五")).status).toBe("committed")
+    fireEvent.click(screen.getByText("买牛奶"))
+    expect((await w.propose(proposal({kind:"selected"}), point)).status).toBe("committed")
+    expect(w.execute.mock.calls.map(([a]) => a.todoId)).toEqual(["1","2","2"])
+  })
+  it("never treats a model selector as permission to access an unexposed target or batch", async () => {
+    const w = setup({}, {maxObjects:1})
+    for (const value of [
+      proposal({kind:"query",text:"买牛奶"}),proposal({kind:"ordinal",index:2}),
+      proposal({kind:"ordinal",index:1,scope:"forged"}),proposal({kind:"all"}),
+      {...candidate, selector:{kind:"selected"}}, candidate,
+    ]) expect((await w.propose(value, "把全部改到周五")).ok).toBe(false)
+    expect((await w.propose(proposal({kind:"query",text:"买牛奶"}),"把买牛奶改到周五")).ok).toBe(false)
+    expect(w.execute).not.toHaveBeenCalled()
+  })
+  it("keeps selector approval local and invalidates it when the record is replaced", async () => {
+    const w = setup({risk:"medium"})
+    const first = await w.propose(proposal({kind:"query",text:"写周报"}))
+    expect(first.status).toBe("needs_confirmation")
+    expect((await w.confirm(first.turnId)).status).toBe("committed")
+    const pending = await w.propose(proposal({kind:"query",text:"写周报"}))
+    expect(pending.status).toBe("needs_confirmation")
+    w.recycleRow()
+    expect((await w.confirm(pending.turnId)).ok).toBe(false)
+    expect(w.execute).toHaveBeenCalledTimes(1)
+  })
+  it("refuses to fit oversized utterances by cutting them or dropping negations", () => {
+    const w = setup()
+    expect(() => w.begin("不要".repeat(2000))).toThrow(/budget/)
+  })
+  it("binds the displayed approval to the same command and decision", async () => {
+    const useApi = runtime.useInteractionApi
+    let swapped = false
+    vi.spyOn(runtime, "useInteractionApi").mockImplementation(() => {
+      const api = useApi()
+      return { ...api, getTurn(id) {
+        const original = api.getTurn(id)
+        if (!swapped || !original?.pendingCommand) return original
+        const cmd = original.pendingCommand
+        return {...original, pendingCommand:{...cmd, decisionBinding:{...cmd.decisionBinding, canonical:"swapped"}}}
+      } }
+    })
+    const w = setup({risk:"medium"})
+    const {turnId} = await w.propose()
+    swapped = true
+    expect(await w.confirm(turnId)).toMatchObject({status:"rejected",code:"command_changed"})
+    expect(w.execute).not.toHaveBeenCalled()
+  })
+  it("does not misreport an already completed confirmation if the return path throws", async () => {
+    const useApi = runtime.useInteractionApi
+    const wrap = vi.fn()
+    vi.spyOn(runtime,"useInteractionApi").mockImplementation(() => {
+      const api = useApi()
+      return { ...api, async confirmTurn(...args) {
+        await api.confirmTurn(...args)
+        wrap()
+        throw Error("lost return value")
+      } }
+    })
+    const w = setup({risk:"medium"})
+    const {turnId} = await w.propose()
+    expect(await w.confirm(turnId)).toMatchObject({status:"committed"})
+    expect(wrap).toHaveBeenCalledOnce()
+    expect((await w.confirm(turnId)).ok).toBe(false)
+    expect(w.execute).toHaveBeenCalledOnce()
   })
 })

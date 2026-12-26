@@ -2,8 +2,10 @@ import {
   cloneSerializableCommandParams,
   createSnapshotAnchor,
   deepFreeze,
+  extractOrdinal,
   interactionId,
   isNegativeOrQuestion,
+  splitReorderDestination,
   redactText,
   type InteractionSnapshot,
   type InteractionSubmitResult,
@@ -42,6 +44,7 @@ export type {
   AiBridgeOptions,
   AiBridgePendingConfirmation,
   AiBridgeProposal,
+  AiBridgeSelectorProposal,
   AiBridgeReceipt,
   AiBridgeReceiptStatus,
   AiBridgeTargetSummary,
@@ -84,7 +87,9 @@ type ActiveTurn = {
   pending?: AiBridgePendingConfirmation
   confirmedParams?: Readonly<Record<string, unknown>>
   pendingCreatedAt?: number
+  pendingBinding?: { commandId: string; canonical: string }
   requestedApproval?: boolean
+  boundView?: { voiceRevision: number | undefined; focusRevision: number; stateVersion: number }
   action?: string
   target?: AiBridgeTargetSummary
 }
@@ -235,6 +240,33 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
     []
   )
 
+  const recoverDispatch = React.useCallback((turn: ActiveTurn) => {
+    const { turnId, action, target, ledger, pendingBinding } = turn
+    const rt = runtimeRef.current.getTurn(turnId)
+    // An exception after a write is not evidence of failure. Recover only our
+    // own operation or exact dispatch result, never a different pending grant.
+    const operation = ledger && ledger === ledgerRef.current && ledger.list().find(row =>
+      row.turnId === turnId && row.actionId === action &&
+      (!pendingBinding || row.commandId === pendingBinding.commandId))
+    if (operation) {
+      const receipt = receiptFromOperationRecord(operation, target)
+      trackOp(ledger, operation.requestId, target, receipt)
+      return emit(receipt)
+    }
+    const dispatch = rt?.result
+    if (dispatch && dispatch.status !== "confirmation_required" && dispatch.turnId === turnId &&
+        (!pendingBinding || dispatch.commandId === pendingBinding.commandId)) {
+      const receipt = receiptFromDispatchResult({ dispatch, turnId, action, target, ledger })
+      trackOp(ledger, dispatch.requestId, target, receipt)
+      return emit(receipt)
+    }
+    if (isCancellable(rt?.status)) {
+      runtimeRef.current.cancelTurn(turnId, "dispatch failed")
+      return fail(turnId, "failed", "execution_failed", "操作执行失败。", action, target)
+    }
+    return fail(turnId, "unverified", "unverified", "结果尚未核实，请先核对记录，勿重复执行。", action, target)
+  }, [emit, fail, trackOp])
+
   const checkSettled = React.useCallback(() => {
     const currentLedger = ledgerRef.current
     if (!currentLedger || ownedOpsRef.current.size === 0) return
@@ -368,7 +400,7 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
       }
 
       if (!turn.utterance.trim()) return reject("empty_utterance", "指令内容为空，未执行操作。")
-      const validated = validateProposalCandidate(candidate)
+      const validated = validateProposalCandidate(candidate, built)
       if (!validated.ok) return reject(validated.code, validated.reason)
 
       const { action, target, params } = validated.proposal
@@ -392,6 +424,12 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
       }
 
       const spec = snap.actionSpecs[action]
+      if (validated.proposal.selector || extractOrdinal(turn.utterance) !== undefined || splitReorderDestination(turn.utterance)) {
+        const { voiceRevision, focusRevision, stateVersion } = built.snapshot
+        turn.boundView = { voiceRevision, focusRevision, stateVersion }
+        if (snap.voiceRevision !== voiceRevision || snap.stateVersion !== stateVersion)
+          return reject("context_changed", "视图顺序或数据已变化，请重新指认。")
+      }
       if (snap.focusRevision !== turn.anchor.focusRevision) {
         finish()
         return emit(
@@ -476,9 +514,7 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
         })
       } catch {
         finish()
-        if (isCancellable(runtimeRef.current.getTurn(turnId)?.status))
-          runtimeRef.current.cancelTurn(turnId, "dispatch failed")
-        return fail(turnId, "failed", "execution_failed", "操作执行失败。", action, targetSummary)
+        return recoverDispatch(turn)
       }
 
       if (submitResult.pendingCommand) {
@@ -542,6 +578,10 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
         turn.phase = "awaiting_confirmation"
         turn.pending = pending
         turn.pendingCreatedAt = submitResult.pendingCommand.createdAt
+        turn.pendingBinding = {
+          commandId: submitResult.pendingCommand.commandId,
+          canonical: submitResult.pendingCommand.decisionBinding.canonical,
+        }
         setPendingConfirmation(pending)
         return emit(
           receiptFromSubmitResult({
@@ -568,7 +608,7 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
       trackOp(turn.ledger, submitResult.dispatch?.requestId, targetSummary, receipt)
       return emit(receipt)
     },
-    [emit, fail, failEnded, invalidateActive, trackOp]
+    [emit, fail, failEnded, invalidateActive, recoverDispatch, trackOp]
   )
 
   const begin = React.useCallback(
@@ -654,8 +694,17 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
         return abortConfirm("expired", "confirmation_expired", "确认已过期，请重新发起操作。")
       if (!rt || rt.status !== "awaiting_confirmation")
         return abortConfirm("cancelled", "turn_inactive", "该轮交互当前不处于待确认状态。")
+      const command = rt.pendingCommand
+      if (!command || command.kind !== "domain" || command.actionId !== pending.action ||
+          command.targetId !== pending.target.id || command.commandId !== turn.pendingBinding?.commandId ||
+          command.decisionBinding.canonical !== turn.pendingBinding.canonical)
+        return abortConfirm("cancelled", "command_changed", "待确认内容已变化，请重新发起操作。")
 
       const snap = currentRuntime.getSnapshot()
+      const view = turn.boundView
+      if (view && (view.voiceRevision !== snap.voiceRevision || view.focusRevision !== snap.focusRevision ||
+          view.stateVersion !== snap.stateVersion))
+        return abortConfirm("cancelled", "context_changed", "视图或选区已变化，请重新指认。")
       const policy = checkPolicy(turn.resolution, snap, currentOptions)
       if (!policy.allowed) return abortConfirm("cancelled", policy.code, policy.reason)
 
@@ -686,12 +735,10 @@ export function useAiBridge(options: AiBridgeOptions = {}): AiBridgeApi {
           turn.token.ended = "completed"
           activeTurnRef.current = null
         }
-        if (isCancellable(runtimeRef.current.getTurn(turnId)?.status))
-          runtimeRef.current.cancelTurn(turnId, "confirm failed")
-        return fail(turnId, "failed", "execution_failed", "确认执行失败。", pending.action, pending.target)
+        return recoverDispatch(turn)
       }
     },
-    [emit, fail, failEnded, invalidateActive, prefix, trackOp]
+    [emit, fail, failEnded, invalidateActive, prefix, recoverDispatch, trackOp]
   )
 
   const getReceipt = React.useCallback((requestId: string): AiBridgeReceipt | undefined => {

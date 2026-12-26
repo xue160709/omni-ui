@@ -100,8 +100,30 @@ describe("cross-modal continuity", () => {
     await voice.start()
     await voice.stop()
     const input = { kind: "final" as const, text: "完成第二个", receivedAt: Date.now() }
-    await act(async () => { old(input); receive(input) })
+    await act(async () => {
+      old(input)
+      receive({...input, kind:"partial"})
+      receive(input)
+      receive({...input, text:"迟到的第二条"})
+    })
     expect(onInput).toHaveBeenCalledTimes(1)
+    expect(onInput).toHaveBeenCalledWith(expect.objectContaining({text:input.text}))
+  })
+
+  it("stops a signal-ignorant microphone on explicit cancel and ignores its delayed final", async () => {
+    let voice!: ReturnType<typeof useVoiceAdapter>
+    let receive!: (input: VoiceInput) => void
+    const onInput = vi.fn()
+    const adapter = { start() {}, stop:vi.fn(), subscribe(fn: typeof receive) { receive = fn; return () => {} } }
+    function Test() { voice = useVoiceAdapter(adapter, { onInput, submitFinal: false }); return null }
+    const view = render(<MultimodalProvider><Test /></MultimodalProvider>)
+    await voice.start()
+    voice.cancel()
+    voice.cancel()
+    receive({kind:"final",text:"完成第二条",receivedAt:Date.now()})
+    view.unmount()
+    expect(onInput).not.toHaveBeenCalled()
+    expect(adapter.stop).toHaveBeenCalledTimes(1)
   })
 
   it("exposes actual model provenance to action parameter mapping before freezing", async () => {

@@ -34,6 +34,8 @@ export default defineConfig({
       },
   test: {
     environment: "jsdom",
+    // The two full-app suites each mount a renderer and advance asynchronous storage flows.
+    fileParallelism: false,
     // Newer Node versions can shadow jsdom's per-origin localStorage with an unconfigured global.
     poolOptions: {
       forks: {

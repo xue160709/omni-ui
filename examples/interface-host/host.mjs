@@ -28,7 +28,7 @@ export function tasks(storage, scope, authorize, afterWrite = () => {}) {
       outbox: [],
     })
   const lookup = (id) => read().items.find((t) => t.id === id)
-  const live = liveContext(scope, lookup)
+  const live = liveContext(scope, lookup, { fields: ["label", "due"] })
   const snapshot = () => live.read()
   const directory = [
     { id: "L1", name: "法务", org: "总部" },

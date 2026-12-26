@@ -9,7 +9,8 @@
     "examples/*"
   ],
   "scripts": {
-    "build:runtime": "npm --workspace @xue160709/omni-ui-core run build && npm --workspace @xue160709/omni-ui-react run build",
+    "sync:skill": "npm --workspace @xue160709/omni-ui-core run build && node scripts/sync-skill-runtime.mjs",
+    "build:runtime": "npm --workspace @xue160709/omni-ui-core run build && node scripts/sync-skill-runtime.mjs --check && npm --workspace @xue160709/omni-ui-react run build",
     "build:packages": "npm run build:runtime",
     "build": "npm run build:runtime && npm --workspace apps/demo-todo run build",
     "dev": "npm --workspace apps/demo-todo run dev",
@@ -22,6 +23,7 @@
     "verify:examples": "npm run build:runtime && npm --workspace examples/react-vite-minimal run typecheck && npm --workspace examples/react-vite-minimal run build && npm --workspace examples/react-llm-confirmation run typecheck && npm --workspace examples/react-llm-confirmation run build && npm --workspace examples/react-ai-bridge run typecheck && npm --workspace examples/react-ai-bridge run build",
     "verify:node-esm": "node scripts/verify-node-esm.mjs",
     "benchmark:big-dom": "npm run build:runtime && node scripts/benchmark-big-dom-snapshot.mjs",
+    "benchmark:context": "npm run build:runtime && node scripts/benchmark-context.mjs",
     "verify:package-consumer": "npm run build:runtime && node scripts/pack-release.mjs && npm --workspace apps/demo-todo run typecheck:package-consumer && npm --workspace apps/demo-todo run test:package-consumer && npm --workspace apps/demo-todo run build:package-consumer && OMNIUI_PACKAGE_CONSUMER=1 npm --workspace examples/react-ai-bridge run test",
     "verify:release": "npm run verify && npm run verify:node-esm && npm run verify:examples && npm run verify:package-consumer && node scripts/interface-e2e.mjs",
     "build:interface": "node skills/omniui/scripts/cli.mjs generate apps/demo-todo/interface.json apps/demo-todo/dist",

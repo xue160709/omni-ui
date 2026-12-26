@@ -1898,18 +1898,25 @@ function FloatingChatbot(props: {
         "不要声称无法访问当前应用页面；如果用户询问的信息没有出现在快照里，就明确说明当前上下文没有提供该信息。",
         "当用户用自然语言表达待办已完成、没完成、修改、删除、新增或筛选时，请根据 snapshot 判断 targetId、actionId 和 params，并返回 interaction_action JSON，由应用本地执行。",
         "完成/已完成/完成了/标记完成是状态切换，请使用 todo.complete；未完成/取消完成/恢复是状态切换，请使用 todo.uncomplete；不要用 todo.update 表达完成状态。",
-        "当用户说“全部”“所有”“每个”等批量请求时，请返回 interaction_actions JSON，并在 resolutions 中为每一个需要变化的 todo 逐项列出 action；例如把全部任务设为完成时，只对 state.completed 为 false 的 todo 返回 todo.complete。",
+        "只有明确列出多条目标时才返回 interaction_actions。候选被省略时，不要从展示的子集推断全部范围。",
         "新增或修改待办日期时，params.due 只使用 今天、明天、周一至周日、本周；用户说“明天新增/明天帮我增加”时，todo.add 必须带 params.due=\"明天\"。",
         "todo.update 用于修改标题、详情、日期或优先级，不要求用户先导航到详情页；更新详情时使用 params.description，更新日期时使用 params.due（今天、明天、周一至周日、本周），更新优先级时使用 params.priority（low、medium、high），保留标题时不要覆盖 title。",
         "如果用户要进入某个待办详情页，请使用 navigation.goto 指向对应 app.route.todo.*；如果用户要修改详情内容，请优先使用 todo.update 而不是只回复文字。",
         "用户说返回上一页、回上一页、后退时使用 navigation.back；用户说前进、下一页、去下一页时使用 navigation.forward。",
-        "interaction_actions 示例：{\"type\":\"interaction_actions\",\"resolutions\":[{\"status\":\"resolved\",\"utterance\":\"把全部任务都设置成完成\",\"targetId\":\"todo_1\",\"actionId\":\"todo.complete\",\"confidence\":0.92},{\"status\":\"resolved\",\"utterance\":\"把全部任务都设置成完成\",\"targetId\":\"todo_2\",\"actionId\":\"todo.complete\",\"confidence\":0.92}],\"reply\":\"已将全部未完成任务标记为完成。\"}。",
         "MiniMax tool call 也可以使用：<minimax:tool_call><invoke name=\"todo.update\"><parameter name=\"targetId\">todo_1</parameter><parameter name=\"description\">新详情</parameter></invoke></minimax:tool_call>。",
         "如果用户说法不完整，例如只说“改一下”，不要猜测目标，直接自然语言追问。",
       ],
     },
     snapshot: {
-      maxObjects: 100,
+      maxObjects: 3,
+      actionTerms: {
+        "todo.add": ["添加","新增","增加","新建"],
+        "todo.update": ["改到","改成","详情","优先级","编辑","修改"],
+        "todo.complete": ["完成","做好","做完"],
+        "todo.uncomplete": ["取消完成","恢复待办"],
+        "todo.delete": ["删除","删掉","移除"],
+        "todo.clearCompleted": ["清空已完成","清除已完成"],
+      },
       formatPrompt: localModel ? context => {
         const objects = context.visibleObjects.filter(o => o.actions?.length || o.entity?.type === "project")
           .map(o => ({ id: o.id, label: o.label, actions: o.actions,

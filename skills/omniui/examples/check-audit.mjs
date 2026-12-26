@@ -19,6 +19,8 @@ const run = (...args) =>
   JSON.parse(execFileSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" }))
 const save = (p, x) => writeFileSync(join(dir, p), typeof x === "string" ? x : JSON.stringify(x))
 const read = (p) => readFileSync(join(dir, p), "utf8")
+const readTree = folder => readdirSync(join(dir, folder), {withFileTypes:true})
+  .map(item => (item.isDirectory() ? readTree : read)(join(folder, item.name))).join("")
 const audit = (...flags) => run("audit", "inventory.json", "adapter.json", "private/report.json", ...flags)
 const layers = (...flags) => run("layers", "inventory.json", "adapter.json", "dist", ...flags)
 const report = () => JSON.parse(read("private/report.json"))
@@ -164,6 +166,10 @@ function Panel(){return <>
     ["settings"],
   )
   assert.deepEqual(run("summary", "dist"), index.summary())
+  const briefLayers = run("--brief", "layers", "inventory.json", "adapter.json", "dist", "--check")
+  assert.equal(briefLayers.primary, 1)
+  assert.equal(briefLayers.changed, 0)
+  assert.equal(briefLayers.searchable, index.rows.filter(x => x.kind === "Capability").length)
   assert.equal(index.find("Save").length, 1)
   assert.equal(index.find("Remove").length, 0)
   assert((await index.detail("save", () => true)).some((r) => r.kind === "Control"))
@@ -188,9 +194,7 @@ function Panel(){return <>
   )
   assert.deepEqual(result.items, [{ id: 0, title: "note" }])
   const body =
-    readdirSync(join(dir, "dist/interface"))
-      .map((p) => read("dist/interface/" + p))
-      .join("") + read("dist/llms.txt")
+    readTree("dist/interface") + read("dist/llms.txt")
   assert(!/PRIVATE_|NEVER_EXPORT|Panel.tsx|edit.remove|control.settings|control-|wrapper-/.test(body))
   // Receipt from a simulated final going through session.mjs, a live catalog and a host allowlist.
   let current = "/home",
@@ -205,9 +209,9 @@ function Panel(){return <>
       return "test-navigation-" + ++writes
     },
   }))
-  speech.start("window")
-  const receipt = await speech.final("window", "Settings")
-  await speech.final("window", "Settings")
+  const utterance = speech.start("window")
+  const receipt = await utterance.final("Settings")
+  await utterance.final("Settings")
   assert.equal(current, "/settings")
   assert.equal(writes, 1)
   const binding = draft.features.find((f) => f.id === "settings").binding
@@ -454,9 +458,7 @@ async function checkFixedLinks() {
   const index = await discover((p) => read("view-dist" + p))
   assert.equal(index.find("Cards")[0].page, "/desk")
   const publicData =
-    readdirSync(join(dir, "view-dist/interface"))
-      .map((p) => read("view-dist/interface/" + p))
-      .join("") + read("view-dist/llms.txt")
+    readTree("view-dist/interface") + read("view-dist/llms.txt")
   assert(!/\?view|grid|fixedLinks|sourceHash|targetHash|destinationHash|control-/.test(publicData))
   assert(!publicData.includes(sha(address)))
   let route = "/home",
@@ -472,9 +474,9 @@ async function checkFixedLinks() {
       return "fixed-nav-" + ++count
     },
   }))
-  speech.start("window")
-  const receipt = await speech.final("window", "Cards")
-  await speech.final("window", "Cards")
+  const utterance = speech.start("window")
+  const receipt = await utterance.final("Cards")
+  await utterance.final("Cards")
   assert.equal(count, 1)
   assert.equal(route, address)
   const proof = {
@@ -663,8 +665,8 @@ async function checkConfirmation() {
     }
   })
   const proposal = async () => {
-    speech.start("window")
-    const pending = await speech.final("window", "Archive")
+    const utterance = speech.start("window")
+    const pending = await utterance.final("Archive")
     assert.equal(pending.status, "needs_confirmation")
     assert.equal(writes, 0)
     return pending
@@ -824,9 +826,7 @@ async function checkBaseAlias() {
   const index = await discover((p) => read("alias-stage" + p))
   const body =
     read("alias-stage/llms.txt") +
-    readdirSync(join(dir, "alias-stage/interface"))
-      .map((p) => read("alias-stage/interface/" + p))
-      .join("")
+    readTree("alias-stage/interface")
   for (const privateValue of [
     "?tab",
     "baseHash",
@@ -850,10 +850,10 @@ async function checkBaseAlias() {
       return "nav-" + ++count
     },
   }))
-  speech.start("window")
-  const receipt = await speech.final("window", "Cards")
-  speech.start("window")
-  assert.equal(await speech.final("window", "Cards"), undefined)
+  const utterance = speech.start("window")
+  const receipt = await utterance.final("Cards")
+  const repeated = speech.start("window")
+  assert.equal(await repeated.final("Cards"), undefined)
   assert.equal(current, target)
   assert.equal(selected, "grid")
   assert.equal(count, 1)

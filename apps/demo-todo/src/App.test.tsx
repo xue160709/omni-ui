@@ -508,15 +508,30 @@ describe("mobile todo app", () => {
     }
     expect(body.messages[0].role).toBe("system")
     expect(body.messages[0].content).toContain("Interaction Snapshot")
-    expect(body.messages[0].content).toContain("买牛奶")
-    expect(body.messages[0].content).toContain("写周报")
+    // A greeting should not send unrelated tasks. Request each group explicitly instead.
     expect(body.messages[0].content).toContain("visibleObjects")
-    expect(body.messages[0].content).toContain('"manifest"')
-    expect(body.messages[0].content).toContain('"navigation.goto"')
-    expect(body.messages[0].content).toContain('"app.route.settings"')
-    expect(body.messages[0].content).toContain('"app.route.projects"')
-    expect(body.messages[0].content).toContain('"app.route.kanban"')
-    expect(body.messages[0].content).toContain('"project.entity.project_launch"')
+    expect(body.messages[0].content).not.toContain("买牛奶")
+    expect(body.messages[0].content).not.toContain("写周报")
+    const ask = async (value: string) => {
+      const before = calls.length
+      fireEvent.change(screen.getByLabelText("消息"), { target: { value } })
+      fireEvent.click(screen.getByRole("button", { name: "发送" }))
+      await waitFor(() => expect(calls.length).toBe(before + 1))
+      await screen.findByRole("button", { name: "发送" })
+      const prompt = JSON.parse(String(calls[before][1].body)).messages[0].content
+      const context = prompt.split("<untrusted_ui_context>\n\n")[1].split("\n\n</untrusted_ui_context>")[0]
+      expect(new TextEncoder().encode(context).length).toBeLessThanOrEqual(1200)
+      return context
+    }
+    expect(await ask("买牛奶的情况如何？")).toContain("买牛奶")
+    expect(await ask("写周报的情况如何？")).toContain("写周报")
+    expect(await ask("发布准备的情况如何？")).toContain('"project.entity.project_launch"')
+    for (const [label, id] of [["设置","settings"],["项目","projects"],["看板","kanban"]]) {
+      const prompt = await ask(label + "页面在哪里？")
+      expect(prompt).toContain('"manifest"')
+      expect(prompt).toContain('"navigation.goto"')
+      expect(prompt).toContain('"app.route.' + id + '"')
+    }
   })
 
   it("falls back to the LLM for todo commands outside the local JSON allowlist", async () => {

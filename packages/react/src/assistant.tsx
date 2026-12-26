@@ -1,5 +1,8 @@
 import {
   actionMatchesObject,
+  conflictsWithOrdinal,
+  hasSelectionReference,
+  hasSetReference,
   createAssistantSnapshotContext,
   createSnapshotAnchor,
   createInteractionAssistantSystemPrompt,
@@ -10,6 +13,7 @@ import {
   redactText,
   resolveLlmHypothesesAgainstSnapshot,
   validateResolvedInteractionPolicy,
+  type ContextBudget,
   type InteractionAssistantPromptOptions,
   type InteractionAssistantReply,
   type InteractionSubmitOptions,
@@ -43,11 +47,15 @@ export type UseInteractionAssistantOptions = {
   prompt?: InteractionAssistantPromptOptions
   snapshot?: {
     maxObjects?: number
+    actionTerms?: Readonly<Record<string, readonly string[]>>
+    budget?: ContextBudget
     includeRecentEvents?: boolean
     /** Customize inference only after projection and model policy filtering. */
     formatPrompt?: (context: ReturnType<typeof createAssistantSnapshotContext>) => string
   }
 }
+
+type ModelView = ReturnType<typeof createAssistantSnapshotContext>
 
 export type InteractionAssistantApi = {
   trySubmitLocal: (
@@ -57,10 +65,11 @@ export type InteractionAssistantApi = {
   trySubmitModelReply: (
     content: string,
     utterance: string,
-    options?: InteractionSubmitOptions
+    options?: InteractionSubmitOptions,
+    disclosed?: ModelView
   ) => Promise<LocalAssistantSubmitResult & { content?: string; results?: InteractionSubmitResult[] }>
-  createSystemPrompt: () => string
-  createChatMessages: (messages: AssistantChatMessage[]) => AssistantChatMessage[]
+  createSystemPrompt: (utterance?: string) => string
+  createChatMessages: (messages: AssistantChatMessage[], onContext?: (view: ModelView) => void) => AssistantChatMessage[]
 }
 
 const defaultModelActionPolicy: ModelActionPolicy = {
@@ -174,7 +183,8 @@ export function useInteractionAssistant(
     async (
       content: string,
       utterance: string,
-      submitOptions: InteractionSubmitOptions = {}
+      submitOptions: InteractionSubmitOptions = {},
+      disclosed?: ModelView
     ): Promise<LocalAssistantSubmitResult & { content?: string; results?: InteractionSubmitResult[] }> => {
       const currentOptions = optionsRef.current
       const parsed = parseInteractionAssistantModelReply(content, utterance)
@@ -197,7 +207,8 @@ export function useInteractionAssistant(
             parsed.reply,
             submitOptions,
             currentOptions,
-            interaction
+            interaction,
+            disclosed
           )
         }
 
@@ -206,7 +217,7 @@ export function useInteractionAssistant(
           const snapshot = interaction.getSnapshot()
           let forceConfirmation = false
           for (const parsedResolution of parsed.resolutions) {
-            const policyResult = prepareModelResolution(parsedResolution, currentOptions, snapshot)
+            const policyResult = prepareModelResolution(parsedResolution, currentOptions, snapshot, disclosed)
             if ("blocked" in policyResult) {
               return {
                 ...policyResult.blocked,
@@ -217,6 +228,8 @@ export function useInteractionAssistant(
             forceConfirmation ||= policyResult.forceConfirmation
           }
 
+          const incomplete = checkModelSet(prepared, snapshot)
+          if (incomplete) return incomplete
           const batchResult = await interaction.dispatchBatchResolutions(prepared, {
             ...submitOptions,
             forceConfirmation: forceConfirmation || submitOptions.forceConfirmation,
@@ -260,31 +273,36 @@ export function useInteractionAssistant(
         parsed.reply,
         submitOptions,
         currentOptions,
-        interaction
+        interaction,
+        disclosed
       )
     },
     [interaction]
   )
 
-  const createSystemPrompt = React.useCallback(() => {
+  const createSystemPrompt = React.useCallback((utterance?: string, onContext?: (view: ModelView) => void) => {
     const currentOptions = optionsRef.current
     const policy = modelPolicyFor(currentOptions)
     const snapshotContext = createAssistantSnapshotContext(interaction.getSnapshot(), {
       maxObjects: currentOptions.snapshot?.maxObjects,
+      actionTerms: currentOptions.snapshot?.actionTerms,
+      utterance,
+      budget: currentOptions.snapshot?.budget,
       includeRecentEvents: currentOptions.snapshot?.includeRecentEvents,
       allowedActionIds: policy.mode === "off" || policy.allowDomainActions === false
         ? [] : policy.actionIds ?? (policy.mode === "allowlist" ? [] : undefined),
       enforceModelCallable: true,
     })
 
+    onContext?.(structuredClone(snapshotContext))
     return currentOptions.snapshot?.formatPrompt?.(snapshotContext) ?? createInteractionAssistantSystemPrompt(snapshotContext, currentOptions.prompt)
   }, [interaction])
 
   const createChatMessages = React.useCallback(
-    (messages: AssistantChatMessage[]) => [
+    (messages: AssistantChatMessage[], onContext?: (view: ModelView) => void) => [
       {
         role: "system" as const,
-        content: createSystemPrompt(),
+        content: createSystemPrompt([...messages].reverse().find(m => m.role === "user")?.content, onContext),
       },
       ...messages.map(message => ({ ...message, content: redactText(message.content) })),
     ],
@@ -305,7 +323,8 @@ export function useInteractionAssistant(
 function prepareModelResolution(
   parsedResolution: ResolvedInteraction,
   currentOptions: UseInteractionAssistantOptions,
-  snapshot: InteractionSnapshot
+  snapshot: InteractionSnapshot,
+  disclosed?: ModelView
 ):
   | { resolution: ResolvedInteraction; forceConfirmation: boolean }
   | {
@@ -317,10 +336,21 @@ function prepareModelResolution(
     snapshot
   )
   const modelPolicy = modelPolicyFor(currentOptions)
-  const policyValidation = validateResolvedInteractionPolicy(resolution, modelPolicy, {
+  let policyValidation = validateResolvedInteractionPolicy(resolution, modelPolicy, {
     snapshot,
     source: "model",
   })
+  const proposed = snapshot.visibleObjects.find(row => row.id === resolution.targetId)
+  if (proposed && (policyValidation.ok || policyValidation.code === "confirmation_required") &&
+      conflictsWithOrdinal(resolution.utterance, proposed, snapshot.visibleObjects, snapshot.unifiedFocus)) {
+    policyValidation = {ok:false, code:"ambiguous", reason:"请核对目标所在列表和顺序。"}
+  }
+  if (disclosed && resolution.actionId && (policyValidation.ok || policyValidation.code === "confirmation_required")) {
+    const rows = [...disclosed.visibleObjects, disclosed.page]
+    if (!rows.some(row => row && row.id === resolution.targetId && row.actions?.includes(resolution.actionId!))) {
+      policyValidation = {ok:false, code:"policy_denied", reason:"该目标或动作未在本轮提供，请重新指定。"}
+    }
+  }
   const policyRequiresConfirmation =
     !policyValidation.ok && policyValidation.code === "confirmation_required"
 
@@ -359,13 +389,16 @@ async function submitModelResolution(
   successReply: string | undefined,
   submitOptions: InteractionSubmitOptions,
   currentOptions: UseInteractionAssistantOptions,
-  interaction: InteractionApi
+  interaction: InteractionApi,
+  disclosed?: ModelView
 ): Promise<LocalAssistantSubmitResult> {
   // 中文：模型给出的候选动作会重新按当前 snapshot 归一化并校验，防止 stale target 或越权 action。
   // English: Model-proposed actions are normalized and validated against the current snapshot to prevent stale targets or unauthorized actions.
   const snapshot = interaction.getSnapshot()
-  const prepared = prepareModelResolution(parsedResolution, currentOptions, snapshot)
+  const prepared = prepareModelResolution(parsedResolution, currentOptions, snapshot, disclosed)
   if ("blocked" in prepared) return prepared.blocked
+  const incomplete = checkModelSet([prepared.resolution], snapshot)
+  if (incomplete) return incomplete
   const result = await interaction.dispatchResolution(prepared.resolution, {
     ...submitOptions,
     forceConfirmation: prepared.forceConfirmation || submitOptions.forceConfirmation,
@@ -381,6 +414,32 @@ async function submitModelResolution(
     reply,
     result,
   }
+}
+
+/** A short model projection cannot redefine "all". The legacy assistant only knows
+ * its registered objects. Hosts with paged or filtered results need selectionSession. */
+function checkModelSet(resolutions: ResolvedInteraction[], snapshot: InteractionSnapshot) {
+  const first = resolutions[0]
+  if (!first) return
+  const selected = hasSelectionReference(first.utterance) ||
+    (hasSetReference(first.utterance) && /选中|勾选/.test(first.utterance))
+  if (!selected && !hasSetReference(first.utterance)) return
+  const byId = new Map(snapshot.visibleObjects.map(row => [row.id, row]))
+  const targets = resolutions.map(r => r.targetId && byId.get(r.targetId))
+  if (targets.every(t => t && (t.type === "page" || t.type === "container"))) return
+  const id = first.actionId
+  const expected = selected ? snapshot.unifiedFocus.selectedObjectIds :
+    preferRenderedEntities(snapshot.visibleObjects.filter(row => id && row.actions?.includes(id))).map(row => row.id)
+  const proposed = new Set(resolutions.map(r => r.targetId))
+  if (id && expected.length > 0 && resolutions.every(r => r.actionId === id) &&
+      resolutions.length === proposed.size && expected.length === proposed.size &&
+      expected.every(key => proposed.has(key))) return
+  const error = targets.some(t => !t) ? "没有找到对应的操作目标" : "无法核对全部目标，请明确范围后重新确认。"
+  const result: InteractionSubmitResult = {
+    snapshot, resolution:first, ok:false, executed:false,
+    validation:{ok:false,code:"ambiguous",reason:error}, error,
+  }
+  return { handled:true, reply:{content:error,state:"ready" as const}, result, results:[result] }
 }
 
 function normalizeModelResolutionTarget(

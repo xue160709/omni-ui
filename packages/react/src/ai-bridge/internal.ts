@@ -1,14 +1,22 @@
 import {
   needsConfirmation,
+  fitContext,
+  parseSelector,
+  type ContextBudget,
+  type Selector,
   actionMatchesObject,
+  conflictsWithOrdinal,
   deepFreeze,
   extractOrdinal,
   findBlockingModal,
+  hasSelectionReference,
+  hasSetReference,
   hasUnsupportedOrdinal,
   looksSensitive,
   isRuntimeSchema,
   ordinalMatches,
   preferRenderedEntities,
+  splitReorderDestination,
   redactJsonValue,
   redactText,
   validateCommandScope,
@@ -35,6 +43,9 @@ export type AiBridgeJsonObject = { [key: string]: AiBridgeJsonValue }
 
 export type AiBridgeBeginInput = { text: string }
 export type AiBridgeProposal = { action: string; target: string; params?: AiBridgeJsonObject }
+export type AiBridgeSelectorProposal = {
+  action: string; selector: Exclude<Selector, { kind: "all" }>; params?: AiBridgeJsonObject
+}
 export type AiBridgeReceiptStatus =
   | Exclude<DispatchStatus, "confirmation_required">
   | "needs_confirmation"
@@ -106,6 +117,9 @@ export type AiBridgeContext = {
   targets: AiBridgeContextTarget[]
   actions: AiBridgeContextAction[]
   omittedTargetCount: number
+  /** Only the count of eligible selections, never a truncated list posing as the whole set. */
+  selectedCount: number
+  omittedActionCount?: number
 }
 
 export type AiBridgePendingConfirmation = {
@@ -131,7 +145,11 @@ export type AiBridgeOptions = {
   pageStateKeys?: readonly string[]
   /** Serializable descriptions keyed by action ID. Enforcement uses the local paramsSchema. */
   paramHints?: Readonly<Record<string, unknown>>
-  /** Default 80. The current focus and selection take priority. */
+  /** Compact UTF-8/optional tokenizer budget for the complete serialized model context. */
+  budget?: ContextBudget
+  /** Host-provided per-action search terms for narrowing a large action table. Never grants an action. */
+  actionTerms?: Readonly<Record<string, readonly string[]>>
+  /** Default: up to three relevant targets. Explicit limits retain focus-first ordering. */
   maxObjects?: number
   /** Explicitly authorize non-private schema defaults for the local confirmation UI. */
   confirmationKeys?: Readonly<Record<string, readonly string[]>>
@@ -150,7 +168,7 @@ type RawFocus = {
 
 type StatusSpec = { ok: boolean; status: AiBridgeReceiptStatus; code?: string; reason?: string }
 
-const ALLOWED_PROPOSAL_KEYS = new Set(["action", "target", "params"])
+const ALLOWED_PROPOSAL_KEYS = new Set(["action", "target", "selector", "params"])
 const FORBIDDEN_PARAM_KEYS = new Set([
   "expectedversion",
   "expectedstateversion",
@@ -189,13 +207,12 @@ const FORBIDDEN_PARAM_KEYS = new Set([
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"])
 const ACTIVE_OP_STATUSES = new Set<OperationStatus>(["in_flight", "running", "reconciling"])
 const INPUT_ROLES = new Set(["textbox", "searchbox", "textarea", "password"])
-const LIST_ROW_ROLES = new Set(["list_item", "row"])
+const LIST_ROW_ROLES = new Set(["list_item", "listitem", "row"])
 const ZH_DEICTIC_RE =
   /(?:(?:这个|那个)(?!\s*(?:星期|礼拜|周[一二三四五六日天末]|周(?!报)|季度|月(?!报)|年(?!报)|早上|上午|中午|下午|晚上|时候|时间|小时|分钟|工作日))|这项|那项|该项|此项|这一项|那一项|这条|那条|这一条|那一条|这行|那行|当前|它)/
 const EN_DEMONSTRATIVE_RE =
   /\b(?:this|that)\b(?!\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week|weekend|month|quarter|year|morning|afternoon|evening|night|time|hour|minute|day)\b)/i
 const EN_IT_RE = /(?<![A-Za-z0-9_\u4e00-\u9fff])(?:it|It)(?![A-Za-z0-9_\u4e00-\u9fff])/
-const SELECTION_RE = /(?:选中的|所选|勾选的|已选|\bselected\b)/i
 const PURE_ORDINAL_RE = /^第\s*[0-9零〇一二两三四五六七八九十百千万亿]+(?:个|项|条|行)?$/
 const ZH_VALUE_PREP_RE =
   /(?:修改|更改|调整|设置|更新|变更|移动|挪动|推迟|延期|延迟|顺延|标记|改|设|调|移|挪|换|置)(?:成为?|为|到|至)/g
@@ -207,6 +224,12 @@ const MAX_JSON_DEPTH = 32
 
 const hasDeicticPointer = (text: string): boolean =>
   ZH_DEICTIC_RE.test(text) || EN_DEMONSTRATIVE_RE.test(text) || EN_IT_RE.test(text)
+
+// “处理这个” names the focus. “处理上周讨论的那一条” instead describes
+// a record, which may have no connection to the current focus.
+const hasDescriptiveReference = (text: string): boolean =>
+  !hasSelectionReference(text) && !/当前的|刚选的|\bcurrent\b/i.test(text) &&
+  /[^\s的]的\s*[那这](?:一)?(?:个|条|项|行|张|份|封|本)|\b(?:that|the|this)\s+one\s+(?:I|we|from|about|with|that|which)\b/iu.test(text)
 
 const OPERATION_STATUS_MAP: Record<OperationStatus, StatusSpec> = {
   succeeded: { ok: true, status: "committed" },
@@ -305,9 +328,10 @@ export function checkPolicy(
 }
 
 export function validateProposalCandidate(
-  candidate: unknown
+  candidate: unknown,
+  built?: BuiltTurnContext
 ):
-  | { ok: true; proposal: { action: string; target: string; params: AiBridgeJsonObject } }
+  | { ok: true; proposal: { action: string; target: string; params: AiBridgeJsonObject; selector?: Selector } }
   | { ok: false; code: string; reason: string } {
   if (!isPlainObject(candidate)) {
     return {
@@ -319,9 +343,19 @@ export function validateProposalCandidate(
   const cloned = cloneStrictJson(candidate, "proposal", new WeakSet(), 0, ALLOWED_PROPOSAL_KEYS)
   if (!cloned.ok) return cloned
 
-  const { action, target, params } = cloned.value as Record<string, unknown>
+  const record = cloned.value as Record<string, unknown>
+  const { action, params } = record
+  let target = record.target
+  let selector: Selector | undefined
   if (typeof action !== "string" || !action.length || action !== action.trim()) {
     return { ok: false, code: "invalid_proposal", reason: "提议的 action 必须是非空字符串。" }
+  }
+  if (Object.hasOwn(record, "selector")) {
+    selector = parseSelector(record.selector)
+    if (!built || Object.hasOwn(record, "target") || !selector || selector.kind === "all")
+      return { ok: false, code: "invalid_selector", reason: "请使用单一目标，集合操作需要宿主单独确认。" }
+    target = resolveBridgeTarget(built, action, selector)
+    if (!target) return { ok: false, code: "ambiguous_selector", reason: "无法唯一定位，请明确选择目标。" }
   }
   if (typeof target !== "string" || !target.length || target !== target.trim()) {
     return { ok: false, code: "invalid_proposal", reason: "提议的 target 必须是非空字符串。" }
@@ -329,7 +363,7 @@ export function validateProposalCandidate(
   if (params !== undefined && !isPlainObject(params)) {
     return { ok: false, code: "invalid_params", reason: "提议的 params 必须是纯 JSON 对象。" }
   }
-  return { ok: true, proposal: { action, target, params: (params as AiBridgeJsonObject) ?? {} } }
+  return { ok: true, proposal: { action, target, selector, params: (params as AiBridgeJsonObject) ?? {} } }
 }
 
 function cloneStrictJson(
@@ -463,6 +497,7 @@ export function buildTurnContext(
   snapshot.visibleObjects.forEach((rawObj, index) => {
     if (looksSensitive(rawObj.id) || rawObj.state?.disabled === true || rawObj.state?.enabled === false) return
     const actions: string[] = []
+    const seen = (rawObj.actions?.length ?? 0) > 12 ? new Set<string>() : undefined
     for (const actionId of rawObj.actions ?? []) {
       const spec = snapshot.actionSpecs[actionId]
       if (!spec?.execute || spec.id !== actionId || spec.modelCallable !== true || looksSensitive(actionId))
@@ -480,7 +515,9 @@ export function buildTurnContext(
           continue
         }
       }
-      if (!actions.includes(actionId)) actions.push(actionId)
+      if (seen ? seen.has(actionId) : actions.includes(actionId)) continue
+      seen?.add(actionId)
+      actions.push(actionId)
     }
     if (!actions.length) return
 
@@ -506,82 +543,172 @@ export function buildTurnContext(
     recentIds: mapAnchors(snapshot.unifiedFocus.recentTargets.map((item) => item.objectId)),
   }
 
-  const limit = options.maxObjects ?? 80
+  const limit = options.maxObjects ?? 3
   const maxObjects = Number.isSafeInteger(limit) && limit > 0 ? limit : 0
+  const selectedCount = rawFocus.selectedIds.filter(id => eligibleIds.has(id)).length
   const priority = new Set([rawFocus.semanticId, rawFocus.inputId, ...rawFocus.selectedIds])
-  const exposed =
-    eligible.length <= maxObjects
-      ? eligible
-      : [...eligible.filter((e) => priority.has(e.raw.id)), ...eligible.filter((e) => !priority.has(e.raw.id))]
-          .slice(0, maxObjects)
-          .sort((a, b) => a.index - b.index)
-
-  const omittedTargetCount = Math.max(0, eligible.length - exposed.length)
-  // State can be large. Only project the selected subset, after applying the limit.
-  const exposedTargets = exposed.map(({ raw, actions }) =>
-    compact<AiBridgeContextTarget>({
-      id: raw.id,
-      type: raw.type,
-      role: redactText(raw.role),
-      label: redactText(raw.label),
-      aliases: raw.aliases?.length ? raw.aliases.map((alias) => redactText(alias)) : undefined,
-      state: pickAllowedState(raw.state, options.stateKeys, raw.role),
-      actions,
-    })
-  )
-  const exposedTargetsById = new Map(exposedTargets.map((t) => [t.id, t]))
-  const exposedActionIds = new Set(exposedTargets.flatMap((t) => t.actions))
-
-  const actions = Array.from(exposedActionIds, (id) => snapshot.actionSpecs[id])
-    .filter((spec): spec is RegisteredActionSpec => Boolean(spec))
-    .map((spec) =>
-      compact<AiBridgeContextAction>({
-        id: spec.id,
-        title: spec.title ? redactText(spec.title) : undefined,
-        description: spec.description ? redactText(spec.description) : undefined,
-        executeScope: spec.executeScope,
-        risk: spec.risk,
-        requiresConfirmation: requiresBridgeConfirmation(spec, options),
-        paramsHint:
-          options.paramHints?.[spec.id] !== undefined
-            ? (redactJsonValue(options.paramHints[spec.id], "$") as AiBridgeJsonValue | undefined)
-            : undefined,
-      })
-    )
-
-  const exposeId = (id: string | undefined) => (id && exposedTargetsById.has(id) ? id : undefined)
-  const focusState = resolveFocusState(rawFocus, new Set(exposedTargetsById.keys()))
-  const context = compact<AiBridgeContext>({
-    turnId,
-    utterance: redactText(utterance),
-    page: snapshot.page
-      ? compact<AiBridgeContextPage>({
-          id: redactText(snapshot.page.id),
-          title: snapshot.page.title !== undefined ? redactText(snapshot.page.title) : undefined,
-          state: pickAllowedState(snapshot.page.state, options.pageStateKeys),
-        })
-      : undefined,
-    activeModalId: exposeId(findBlockingModal(snapshot)?.id),
-    focus: compact<AiBridgeContextFocus>({
-      activeTargetId: focusState.conflict ? undefined : exposeId(focusState.effectiveId),
-      semanticTargetId: exposeId(rawFocus.semanticId),
-      inputTargetId: exposeId(rawFocus.inputId),
-      selectedTargetIds: rawFocus.selectedIds.filter((id) => exposedTargetsById.has(id)),
-      recentTargetIds: rawFocus.recentIds.filter((id) => exposedTargetsById.has(id)),
-    }),
-    targets: exposedTargets,
-    actions,
-    omittedTargetCount,
-  })
-
-  // Only the frozen projection leaves the page. Local references live for one open turn.
-  return {
-    context: deepFreeze(context),
-    exposedTargetsById,
-    snapshot,
-    rawFocus,
-    eligibleActionsById,
+  const text = redactText(utterance)
+  const normalizedText = normalizeForMatch(text)
+  const scores = new Map<string,number>()
+  function scoreAction(id: string) {
+    const cached = scores.get(id)
+    if (cached !== undefined) return cached
+    const terms = [snapshot.actionSpecs[id]?.title, id, ...(options.actionTerms?.[id] ?? [])]
+    const score = terms.reduce((max, term) => {
+      const value = term && normalizeForMatch(term)
+      return value && normalizedText.includes(value) ? Math.max(max, value.length) : max
+    }, 0)
+    scores.set(id, score)
+    return score
   }
+  let candidates = eligible
+  let clarificationScore = 0
+  const descriptive = hasDescriptiveReference(text)
+  if (options.maxObjects === undefined && (eligible.length > limit || descriptive)) {
+    const peers = eligible.map(e => e.raw)
+    const clause = extractTargetClause(text, peers)
+    const labels = peers.length === snapshot.visibleObjects.length ? peers :
+      snapshot.visibleObjects.filter(r => eligibleIds.has(r.id) || LIST_ROW_ROLES.has(r.role))
+    const names = findBestLabelMatches(labels, normalizeForMatch(clause))
+    const ordinal = extractOrdinal(clause)
+    const pointers = new Set(names.matches.map(obj => obj.id))
+    if (ordinal && !names.matches.length && !hasUnsupportedOrdinal(clause)) {
+      // Count disabled/unavailable siblings too. The action-specific check runs again on proposal.
+      const ordered = preferRenderedEntities(snapshot.visibleObjects)
+      const first = peers[0]
+      const sameList = (r: InteractionObject) =>
+        r.role === first.role && r.parent === first.parent && r.entity?.type === first.entity?.type
+      if (peers.every(sameList)) {
+        for (const r of ordinalMatches(ordered.filter(sameList), ordinal)) pointers.add(r.id)
+      } else {
+        const lists = new Map<string, InteractionObject[]>()
+        const types = new Set(peers.map(groupKey))
+        for (const row of ordered) {
+          const key = groupKey(row)
+          if (!types.has(key)) continue
+          const list = lists.get(key) ?? []
+          list.push(row)
+          lists.set(key, list)
+        }
+        for (const list of lists.values()) for (const row of ordinalMatches(list, ordinal)) pointers.add(row.id)
+      }
+    }
+    if (pointers.size || ordinal) candidates = eligible.filter(e => pointers.has(e.raw.id))
+    else if ((selectedCount > 1 && !descriptive) || hasSetReference(text)) candidates = eligible.filter(e => e.raw.type === "container" || e.raw.type === "page")
+    else {
+      // Find intent across the entire registered action table before capping rows.
+      // An unrelated selected row must not hide a unique toolbar command.
+      let best = 0
+      for (const e of eligible) for (const id of e.actions) best = Math.max(best, scoreAction(id))
+      if (best) candidates = eligible.filter(e => e.actions.some(id => scoreAction(id) === best))
+      if (descriptive) clarificationScore = best
+      else if (candidates.some(e => priority.has(e.raw.id))) candidates = candidates.filter(e => priority.has(e.raw.id))
+    }
+  }
+  const ordered = candidates.length < 2 ? candidates.slice(0, maxObjects) :
+    [...candidates.filter(e => priority.has(e.raw.id)), ...candidates.filter(e => !priority.has(e.raw.id))]
+      .slice(0, maxObjects)
+  const targets = ordered.map(({raw,actions,index}) => ({
+    index,
+    target: compact<AiBridgeContextTarget>({
+      id: raw.id, type: raw.type, role: redactText(raw.role), label: redactText(raw.label),
+      aliases: raw.aliases?.length ? raw.aliases.map(alias => redactText(alias)) : undefined,
+      state: pickAllowedState(raw.state, options.stateKeys, raw.role),
+      actions: clarificationScore ? actions.filter(id => scoreAction(id) === clarificationScore) : actions,
+    }),
+  }))
+  const page = snapshot.page && compact<AiBridgeContextPage>({
+    id: redactText(snapshot.page.id),
+    title: snapshot.page.title !== undefined ? redactText(snapshot.page.title) : undefined,
+    state: pickAllowedState(snapshot.page.state, options.pageStateKeys),
+  })
+  const modal = findBlockingModal(snapshot)?.id
+  const selected = new Set(rawFocus.selectedIds)
+  const actionCache = new Map<string, AiBridgeContextAction>()
+  function describe(id: string) {
+    const cached = actionCache.get(id)
+    if (cached) return cached
+    const spec = snapshot.actionSpecs[id]
+    const result = compact<AiBridgeContextAction>({
+      id, title: spec.title ? redactText(spec.title) : undefined,
+      description: spec.description ? redactText(spec.description) : undefined,
+      executeScope: spec.executeScope, risk: spec.risk, requiresConfirmation: requiresBridgeConfirmation(spec, options),
+      paramsHint: options.paramHints?.[id] !== undefined
+        ? (redactJsonValue(options.paramHints[id], "$") as AiBridgeJsonValue | undefined) : undefined,
+    })
+    actionCache.set(id, result)
+    return result
+  }
+  function* projections() {
+    // Never strip action consequences to fit. Drop optional metadata, then whole candidates.
+    for (let n = targets.length; ; n = n <= 3 ? n - 1 : Math.floor(n / 2)) {
+      const subset = targets.slice(0, n).sort((a,b) => a.index - b.index).map(e => e.target)
+      const ids = new Set(subset.map(t => t.id))
+      const exposeId = (id: string | undefined) => id && ids.has(id) ? id : undefined
+      const focusState = resolveFocusState(rawFocus, ids)
+      const actions = Array.from(new Set(subset.flatMap(t => t.actions)), describe)
+      const omittedByIntent = clarificationScore ?
+        new Set(ordered.slice(0,n).flatMap(e => e.actions)).size - actions.length : 0
+      const selectedIds = subset.filter(t => selected.has(t.id)).map(t => t.id)
+      const base = compact<AiBridgeContext>({
+        turnId, utterance: text, page, activeModalId: exposeId(modal),
+        focus: compact<AiBridgeContextFocus>({
+          activeTargetId: focusState.conflict ? undefined : exposeId(focusState.effectiveId),
+          semanticTargetId: exposeId(rawFocus.semanticId), inputTargetId: exposeId(rawFocus.inputId),
+          selectedTargetIds: selectedIds.length === rawFocus.selectedIds.length ? selectedIds : [],
+          recentTargetIds: rawFocus.recentIds.filter(id => ids.has(id)),
+        }),
+        targets: subset, actions, selectedCount, omittedTargetCount: eligible.length - n,
+        omittedActionCount: omittedByIntent || undefined,
+      })
+      yield base
+      const minimal = { ...base, ...(page ? { page: { id: page.id } } : {}),
+        targets: subset.map(({ aliases: _aliases, state: _state, ...rest }) => rest) }
+      yield minimal
+      if (!n) break
+      // Keep each retained action and its full metadata together. A dropped action is not callable.
+      const ranked = actions.map(a => ({ action:a, score:scoreAction(a.id) })).sort((a,b) => b.score - a.score)
+      for (let k = Math.ceil(actions.length / 2); k > 0 && k < actions.length; k = Math.floor(k / 2)) {
+        const kept = ranked.slice(0,k).map(r => r.action)
+        const allowed = new Set(kept.map(a => a.id))
+        const reduced = minimal.targets.map(t => ({ ...t, actions:t.actions.filter(id => allowed.has(id)) }))
+        // Never leave a focus pointer to a target that was removed by this step.
+        if (reduced.every(t => t.actions.length)) yield { ...minimal, targets: reduced, actions: kept,
+          omittedActionCount: omittedByIntent + actions.length - kept.length }
+      }
+    }
+  }
+  const context = fitContext(projections(), options.budget)
+  const exposedTargetsById = new Map(context.targets.map(t => [t.id, t]))
+  return { context: deepFreeze(context), exposedTargetsById, snapshot, rawFocus, eligibleActionsById }
+}
+
+const groupKey = (row: InteractionObject) => JSON.stringify([row.parent, row.role, row.entity?.type])
+
+// A selector is shorthand, not a way to grant access to a row outside this turn's projection.
+function resolveBridgeTarget(built: BuiltTurnContext, action: string, selector: Selector): string | undefined {
+  const { snapshot, rawFocus, exposedTargetsById } = built
+  const spec = snapshot.actionSpecs[action]
+  if (!Object.hasOwn(snapshot.actionSpecs, action) || !spec || selector.kind === "all") return
+  const peers = preferRenderedEntities(snapshot.visibleObjects.filter(obj =>
+    actionMatchesObject(spec, obj) && validateCommandScope(snapshot, obj, spec).ok))
+  let id: string | undefined
+  if (selector.kind === "selected") {
+    const focus = resolveFocusState(rawFocus, new Set(peers.map(p => p.id)))
+    if (!focus.conflict) id = focus.effectiveId
+  } else if (selector.kind === "ordinal") {
+    const clause = extractTargetClause(built.context.utterance, peers)
+    if (extractOrdinal(clause) !== selector.index || hasUnsupportedOrdinal(clause)) return
+    const matches = ordinalMatches(peers, selector.index)
+    if (matches.length === 1) id = matches[0].id
+  } else {
+    const term = normalizeForMatch(selector.text)
+    if (!term || !normalizeForMatch(extractTargetClause(built.context.utterance, peers)).includes(term)) return
+    const matches = peers.filter(obj => [obj.label, ...(obj.aliases ?? [])].some(label =>
+      label && !looksSensitive(label) && normalizeForMatch(label) === term))
+    if (matches.length === 1) id = matches[0].id
+  }
+  return id && exposedTargetsById.get(id)?.actions.includes(action) ? id : undefined
 }
 
 export function summarizeTarget(
@@ -637,6 +764,10 @@ export function detectProposalAmbiguity(input: {
 
   // Separate target slot from value slot (e.g. “把标题改到日期” / “改到周五”), then match
   // titles first so ordinal/pronoun tokens inside a real title are not misread as pointers.
+  if (splitReorderDestination(utterance) &&
+      conflictsWithOrdinal(utterance, proposedRaw, presentationPeers, snapshot.unifiedFocus)) {
+    return clarify("请明确要移动的目标和放置位置。")
+  }
   const targetClause = extractTargetClause(utterance, presentationPeers)
   const labelMatch = findBestLabelMatches(presentationPeers, normalizeForMatch(targetClause))
   const eligibleLabelMatches = labelMatch.matches.filter((peer) => actionMap.get(peer.id)?.includes(action))
@@ -655,7 +786,11 @@ export function detectProposalAmbiguity(input: {
     }
   }
 
-  const hasSelection = SELECTION_RE.test(residual)
+  if (hasSetReference(residual) && proposedRaw.type !== "page" && proposedRaw.type !== "container")
+    return clarify("集合操作需要明确的范围与批量确认。")
+  if (!labelMatch.maxLen && hasDescriptiveReference(targetClause))
+    return clarify("描述还不能唯一确定目标，请选择或说出名称。")
+  const hasSelection = hasSelectionReference(residual)
   const hasDeictic = hasDeicticPointer(residual)
   if (hasSelection) {
     if (focusState.conflict || rawFocus.selectedIds.length !== 1 || rawFocus.selectedIds[0] !== targetId) {
@@ -773,6 +908,8 @@ function findValueSplit(utterance: string): { head: string; tail: string } | und
 }
 
 function extractTargetClause(utterance: string, peers: InteractionObject[]): string {
+  const move = splitReorderDestination(utterance)
+  if (move) return move.position ? move.source : utterance
   const split = findValueSplit(utterance)
   if (!split) return utterance
   // A value may precede a delimited target ("推迟到周五：买牛奶"). Keep both
@@ -819,30 +956,24 @@ function stripNormalizedTerms(text: string, terms: string[]): string {
 
 function findBestLabelMatches(peers: InteractionObject[], normUtterance: string) {
   let maxLen = 0
-  const scored = peers.map((peer) => {
-    let best = 0
-    const names: string[] = []
-    for (const raw of [peer.label, ...(peer.aliases ?? [])]) {
+  const matches: InteractionObject[] = []
+  const names = new Set<string>()
+  for (const peer of peers) {
+    for (let i = -1; i < (peer.aliases?.length ?? 0); ++i) {
+      const raw = i < 0 ? peer.label : peer.aliases![i]
       if (!raw || PURE_ORDINAL_RE.test(raw.trim())) continue
       const name = normalizeForMatch(raw)
-      if (!name || !normUtterance.includes(name)) continue
-      if (name.length > best) {
-        best = name.length
-        names.length = 0
-        names.push(name)
-      } else if (name.length === best) {
-        names.push(name)
+      if (!name || name.length < maxLen || !normUtterance.includes(name)) continue
+      if (name.length > maxLen) {
+        maxLen = name.length
+        matches.length = 0
+        names.clear()
       }
+      if (matches.at(-1) !== peer) matches.push(peer)
+      names.add(name)
     }
-    if (best > maxLen) maxLen = best
-    return { peer, best, names }
-  })
-  const winners = maxLen > 0 ? scored.filter((item) => item.best === maxLen) : []
-  return {
-    maxLen,
-    matches: winners.map((item) => item.peer),
-    matchedNames: Array.from(new Set(winners.flatMap((item) => item.names))),
   }
+  return { maxLen, matches, matchedNames: [...names] }
 }
 
 function normalizeForMatch(text: string): string {

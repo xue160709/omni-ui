@@ -110,6 +110,8 @@ export function layers(inventory, adapterPath, output, check = false) {
     }
     const absolute = (p) => resolve(snapshot.base, p)
     const cfg = {
+      vocabulary: adapter.vocabulary ?? base.vocabulary,
+      directoryBytes: adapter.directoryBytes ?? base.directoryBytes,
       entry: adapter.entry ?? base.entry,
       sources: [...new Set([...snapshot.live.sources.map(absolute), ...(base.sources ?? []).map(local)])],
       captures,
@@ -123,10 +125,11 @@ export function layers(inventory, adapterPath, output, check = false) {
     const preview = build(config, join(work, "preview"))
     if (preview.pending.length)
       throw Error("unverified public route or source: " + JSON.stringify(preview.pending))
-    const { path, revision, changed, removed, pending } = build(config, output, { check })
+    const { path, catalogPath, revision, changed, removed, pending } = build(config, output, { check })
     if (pending.length) throw Error("source changed during projection")
     return {
       path,
+      catalogPath,
       revision,
       changed,
       removed,

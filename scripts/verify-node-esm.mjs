@@ -15,6 +15,11 @@ const specifiers = [
 
 for (const specifier of specifiers) {
   const entry = await import(specifier)
+  if (specifier === "@xue160709/omni-ui-core" || specifier.endsWith("omni-ui-core/advanced")) {
+    for (const key of ["measureContext","fitContext","resolveSelector","selectionMatches","selectionSession"]) {
+      if (typeof entry[key] !== "function") throw new Error("Missing " + key + " on " + specifier)
+    }
+  }
   if (specifier.endsWith("/ai-bridge") && typeof entry.useAiBridge !== "function") {
     throw new Error("Missing useAiBridge on the optional React entry.")
   }

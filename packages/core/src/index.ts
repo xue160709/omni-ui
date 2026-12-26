@@ -130,3 +130,10 @@ export type {
   InteractionSubmitOptions,
   InteractionSubmitResult,
 } from "./types"
+export { measureContext, fitContext, parseSelector, resolveSelector, selectionMatches, selectionSession } from "./selection"
+export type {
+  ContextBudget, Selector, SelectionKey, SelectionMember, SelectionRow, SelectionView,
+  SelectionProof, SelectionResult, SelectionHost, SelectionProposal,
+} from "./selection"
+export { createNavigationCorrector } from "./vocabulary"
+export type { VocabularyRule, NavigationResolver, NavigationCorrection } from "./vocabulary"

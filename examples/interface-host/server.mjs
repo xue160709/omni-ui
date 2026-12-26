@@ -53,6 +53,8 @@ export function serve(dir, orders, { port = 0, account = () => "A", fault = () =
           "/client.mjs",
           "/host.mjs",
           "/skills/omniui/scripts/session.mjs",
+          "/skills/omniui/scripts/selection.mjs",
+          "/skills/omniui/scripts/vocabulary.mjs",
           "/skills/omniui/scripts/interface.mjs",
         ].includes(pathname)
       )

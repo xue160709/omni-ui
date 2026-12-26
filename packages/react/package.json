@@ -1,6 +1,6 @@
 {
   "name": "@xue160709/omni-ui-react",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "React runtime for OmniUI.",
   "type": "module",
   "license": "MIT",
@@ -23,7 +23,7 @@
     "react-dom": "^18.0.0 || ^19.0.0"
   },
   "dependencies": {
-    "@xue160709/omni-ui-core": "0.3.0"
+    "@xue160709/omni-ui-core": "0.4.0"
   },
   "exports": {
     ".": {

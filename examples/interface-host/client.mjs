@@ -45,7 +45,7 @@ addEventListener("focus", activate)
 const rights = ["todo.archive", "todo.move", "notify"]
 const context = (intent) => index.context(page, host.live.read().targets, { intent, allowed: rights })
 function reset() {
-  host.recording.stop()
+  host.recording.cancel()
   host.ops.cancel()
   generation++
   $("aside").replaceChildren()
@@ -216,30 +216,37 @@ $("form").onsubmit = async (event) => {
 }
 if (page === "/files") print("请在授权桌面会话中查询文件")
 
-// Local transcript adapter. The host owns source IDs, never the assistant.
+// The local recognizer supplies a monotonic utterance sequence independent of its source.
 if (page === "/tasks") {
-  let source
+  let last = 0, handle
   addEventListener("transcript", async ({ detail: event }) => {
-    if (event.type === "start") {
+    if (!Number.isSafeInteger(event.seq) || event.seq <= 0) return
+    if (event.type === "start" && event.seq > last) {
       reset()
-      source = event.source
-      host.recording.start(source)
+      last = event.seq
+      handle = host.recording.start(event.source)
       print("收音中")
-    } else if (source && source === event.source) {
-      if (event.type === "partial") print(host.recording.interim(source, event.text))
-      if (event.type === "stop") {
+    } else if (handle && last === event.seq) {
+      if (event.type === "partial") {
+        const text = handle.interim(event.text)
+        if (text !== undefined) print(text)
+      }
+      if (event.type === "cancel") {
         reset()
-        source = undefined
+        handle = undefined
+        print("已取消")
+      }
+      if (event.type === "stop") {
+        handle.stop()
         print("已停止")
       }
       if (event.type === "final") {
         const g = generation
-        const pending = host.recording.final(event.source, event.text)
+        const pending = handle.final(event.text)
         if (!pending) return
+        handle = undefined
         const result = await pending
-        if (g !== generation) return
-        source = undefined
-        if (result) await show(result, g)
+        if (g === generation && result) await show(result, g)
       }
     }
   })

@@ -1,8 +1,14 @@
 # Release
 
-OmniUI is currently alpha. The package version is `0.3.0`. See the [changelog](../CHANGELOG.md) for changes to behavior and integration.
+OmniUI is currently alpha. The package version is `0.4.0`. See the [changelog](../CHANGELOG.md) for changes to behavior and integration.
 
 Package versions and protocol versions are separate. A package can ship `0.x` releases while `@xue160709/omni-ui-core/protocol` exposes protocol serialization version `1.0` for ResolutionBundle, CommandEnvelope, and DispatchResult envelopes.
+
+## Upgrading from 0.3.x
+
+- Install Core and React together with the command below. Replace imports from the retired component registry with application-owned components and the React SDK. See the [0.4.0 changelog](../CHANGELOG.md) for the removed package.
+- Refresh the [OmniUI Skill](../skills/omniui/SKILL.md) separately. Regenerate the public directory and local index together. Follow [discovery links](../skills/omniui/references/discovery.md) from the root and verify the complete directory before deployment.
+- For speech navigation, maintain one [reviewed vocabulary](../skills/omniui/references/vocabulary.md). Keep private recordings and transcripts outside the published directory. Recheck selection and confirmation after navigation.
 
 ## Upgrading from 0.2.x
 
@@ -16,10 +22,10 @@ Install the matching packages together with the command below. Discard old pendi
 
 ## Upgrading from 0.1.0
 
-Most existing React applications need only `npm install @xue160709/omni-ui-react@0.3.0`. Applications that already depend on both packages should update them in one install.
+Most existing React applications need only `npm install @xue160709/omni-ui-react@0.4.0`. Applications that already depend on both packages should update them in one install.
 
 ```sh
-npm install --save-exact @xue160709/omni-ui-core@0.3.0 @xue160709/omni-ui-react@0.3.0
+npm install --save-exact @xue160709/omni-ui-core@0.4.0 @xue160709/omni-ui-react@0.4.0
 npm ls @xue160709/omni-ui-core @xue160709/omni-ui-react
 node --input-type=module -e 'import { useAiBridge } from "@xue160709/omni-ui-react/ai-bridge"; console.log(typeof useAiBridge)'
 ```

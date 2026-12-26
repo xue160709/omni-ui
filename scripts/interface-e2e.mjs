@@ -26,6 +26,7 @@ import { parse, discover, search, catalog } from "../skills/omniui/scripts/inter
 import { capture } from "../skills/omniui/scripts/collect.mjs"
 import { build } from "../skills/omniui/scripts/build.mjs"
 import { scan } from "../skills/omniui/scripts/scan.mjs"
+if (!process.env.npm_execpath) throw Error("Run npm run verify:interface from the repository root")
 const dir = mkdtempSync(join(tmpdir(), "interface-evidence-"))
 console.log("Interface evidence:", dir)
 const read = (p) => readFileSync(p, "utf8"),
@@ -521,11 +522,13 @@ try {
   await run("EX-06", async () => {
     await resetTasks()
     await page.locator('[data-id="todo.report"]').click()
-    const emit = (type, source, text) =>
+    let speechSeq = 0
+    const emit = (type, source, text, seq = type === "start" ? ++speechSeq : speechSeq) =>
       page.evaluate((detail) => window.dispatchEvent(new CustomEvent("transcript", { detail })), {
         type,
         source,
         text,
+        seq,
       })
     const invalid = ["改到周五，算了", "别改到周五", "周五再说", "周五还是周六", "改到周六吗", "周五，不对，周六"]
     for (const text of invalid) {
@@ -537,12 +540,12 @@ try {
     }
     assert.equal((await state()).receipts.length, 0)
     const cancelled = []
-    for (const event of ["stop", "new", "window"]) {
+    for (const event of ["cancel", "new", "window"]) {
       const gate = Promise.withResolvers()
       const delayed = local(() => gate.promise)
-      delayed.recording.start("old")
-      const result = delayed.recording.final("old", "改到周五")
-      if (event === "stop") delayed.recording.stop()
+      const old = delayed.recording.start("old")
+      const result = old.final("改到周五")
+      if (event === "cancel") old.cancel()
       if (event === "new") delayed.recording.start("new")
       if (event === "window") delayed.frame.window = "W2"
       gate.resolve(true)
@@ -556,10 +559,10 @@ try {
       () => true,
       () => gate.promise,
     )
-    submitted.recording.start("late")
-    const result = submitted.recording.final("late", "改到周五")
+    const late = submitted.recording.start("late")
+    const result = late.final("改到周五")
     await new Promise((ok) => setImmediate(ok))
-    submitted.recording.stop()
+    late.cancel()
     gate.resolve()
     assert.equal((await result).status, "detached")
     assert.equal(submitted.read().receipts.length, 1)
@@ -573,23 +576,31 @@ try {
     await page.locator('[data-id="todo.report"]').filter({ hasText: "周六" }).waitFor()
     await emit("start", "two")
     await emit("stop", "two")
-    await emit("final", "two", "周五")
     await output("已停止")
+    await emit("cancel", "two")
+    await emit("final", "two", "改到周五")
+    await output("已取消")
+    await emit("start", "mic")
+    const beforeRestart = speechSeq
+    await emit("start", "mic")
+    await emit("final", "mic", "改到周五", beforeRestart)
+    await output("收音中")
     assert.equal((await state()).receipts.length, 1)
     const h = local(),
       v = h.recording
-    v.start("s1")
-    assert.equal(v.interim("s1", "周五"), "周五")
+    const s1 = v.start("mic")
+    assert.equal(s1.interim("周五"), "周五")
     assert.equal(h.read().receipts.length, 0)
-    const first = v.final("s1", "改到周五，不对，周六")
-    assert.equal(v.final("s1", "改到周五，不对，周六"), undefined)
+    s1.stop()
+    const first = s1.final("改到周五，不对，周六")
+    assert.equal(s1.final("改到周五，不对，周六"), undefined)
     assert.equal((await first).status, "changed")
-    v.start("s2")
-    v.stop()
-    v.start("s3")
-    assert.equal(v.final("s2", "周五"), undefined)
+    const s2 = v.start("mic")
+    s2.stop()
+    const s3 = v.start("mic")
+    assert.equal(s2.final("周五"), undefined)
     h.frame.seq++
-    assert.equal((await v.final("s3", "改到周五")).status, "stale")
+    assert.equal((await s3.final("改到周五")).status, "stale")
     assert.equal(h.read().items[0].due, "周六")
     assert.equal(h.read().receipts.length, 1)
     return { invalid, cancelled, receipts: h.read().receipts, navigation: await voiceNavigation() }
@@ -722,18 +733,45 @@ try {
     for (const id of [".", "..", "a..b"]) assert.throws(() => parse(prefix + '<Capability id="' + id + '" />'))
     const dotted = json(config)
     dotted.sources = dotted.sources.map((x) => resolve("examples/interface-host", x))
-    dotted.public.find((x) => x.id === "share").id = "orders.list"
+    const dottedCap = dotted.public.find((x) => x.id === "share")
+    dottedCap.id = "orders.list"
+    dottedCap.detailRows.unshift({kind:"Capability", id:dottedCap.id, purpose:"为选中的任务设置共享范围"})
     save("dotted", dotted)
     const dotDir = join(dir, "dotted"),
       dotConfig = join(dir, "dotted.json")
     build(dotConfig, dotDir)
     const loaded = await discover((path) => read(join(dotDir, path)))
-    assert((await loaded.detail("orders.list", () => true)).some((x) => x.id === "share.send"))
+    const dottedPart = await loaded.detail("orders.list", () => true)
+    assert(dottedPart.some((x) => x.id === "share.send"))
+    assert.equal(dottedPart.find(x=>x.id==="orders.list")?.purpose, "为选中的任务设置共享范围")
+    const indexBefore = read(join(dotDir, "interface/index.md"))
+    const taskPage = indexBefore.match(/\]\(([^)]+\/tasks\/[^)]+)\)/)[1]
+    const branch = read(join(dotDir, taskPage))
+    assert(!branch.includes("历史订单") && branch.includes('id="todo.archive"'))
+    const detailLink = branch.match(/\[orders.list 详情\]\(([^)#]+)#orders.list\)/)[1]
+    assert.deepEqual(parse(read(join(dotDir, detailLink))), dottedPart)
+    assert(!indexBefore.includes("todo.archive"))
+    assert(!read(join(dotDir,"llms.txt")).includes("/tasks"))
+    assert(!indexBefore.includes("purpose="))
+    const inlinePurpose = structuredClone(dotted)
+    inlinePurpose.public.find(x=>x.id==="orders.list").purpose="不能发布到索引"
+    save("inline-purpose", inlinePurpose)
+    assert.throws(()=>build(join(dir,"inline-purpose.json"),dotDir), /purpose requires a detail/)
+    assert.equal(read(join(dotDir, "interface/index.md")), indexBefore)
+    for (const conflict of ["hidden", "todo.archive", "files"]) {
+      const bad = structuredClone(dotted)
+      bad.public.push({kind:"Capability",id:"hidden",visibility:"forbidden"})
+      bad.public.find(x=>x.id==="orders.list").detailRows.push({kind:"Lookup",id:conflict})
+      save("invalid-owner",bad)
+      assert.throws(()=>build(join(dir,"invalid-owner.json"),dotDir), /wrong detail owner/)
+      assert.equal(read(join(dotDir, "interface/index.md")), indexBefore)
+    }
     dotted.public = dotted.public.filter((x) => x.id !== "orders.list")
     save("dotted", dotted)
     const retired = build(dotConfig, dotDir)
-    assert.equal(retired.removed.length, 1)
-    assert(!existsSync(join(dotDir, retired.removed[0])))
+    assert.equal(retired.removed.filter(p => p.startsWith("interface/detail-")).length, 1)
+    assert(retired.removed.some(p => p.includes("browse-")))
+    for (const path of retired.removed) assert(!existsSync(join(dotDir, path)))
     for (const path of ["llms.txt", "interface/index.md", "draft.json"]) {
       const root = mkdtempSync(join(dir, "links-"))
       mkdirSync(join(root, "interface"))
@@ -756,7 +794,7 @@ try {
     writeFileSync(cfg, JSON.stringify(draft))
     const reviewed = build(cfg, fixture)
     assert.deepEqual(reviewed.pending, [])
-    assert(parse(read(join(fixture, reviewed.path))).some((r) => r.kind === "Control" && r.effect === "触发操作"))
+    assert(parse(read(join(fixture, reviewed.catalogPath))).some((r) => r.kind === "Control" && r.effect === "触发操作"))
     writeFileSync(src, '<a href="/purchases">orders</a>')
     const change = scan(fixture, cfg)
     assert(!change.public.some((r) => r.page === "/orders"))
@@ -787,8 +825,9 @@ try {
     withoutShare.public = withoutShare.public.filter((r) => r.id !== "share")
     save("no-share", withoutShare)
     const updated = build(join(dir, "no-share.json"), switching)
-    assert.equal(updated.removed.length, 1)
-    assert(!existsSync(join(switching, updated.removed[0])))
+    assert.equal(updated.removed.filter(p => p.startsWith("interface/share-")).length, 1)
+    assert(updated.removed.some(p => p.includes("browse-")))
+    for (const path of updated.removed) assert(!existsSync(join(switching, path)))
     const review = join(dir, "review.json"),
       out = join(dir, "out")
     mkdirSync(out)
@@ -835,60 +874,72 @@ try {
     build("apps/demo-todo/interface.json", "apps/demo-todo/dist", { check: true })
     return { a, b, roles: ax.roles }
   })
-  await run("EX-09", async () => {
-    const installed = join(dir, "skills", "omniui")
-    cpSync("skills/omniui", installed, { recursive: true })
-    execFileSync(process.execPath, [join(installed, "examples/check-scan.mjs")], { cwd: dir, stdio: "inherit" })
-    execFileSync(process.execPath, [join(installed, "examples/check-audit.mjs")], { cwd: dir, stdio: "inherit" })
-    const fixture = "scripts/interface-consumer.mts"
-    mkdirSync(join(dir, "scripts"), { recursive: true })
-    cpSync(fixture, join(dir, fixture))
-    const typechecks = []
-    for (const [module, resolution] of [["ESNext", "Bundler"], ["NodeNext", "NodeNext"]]) {
-      execFileSync(process.execPath, [
-        resolve("node_modules/typescript/bin/tsc"), "--strict", "--exactOptionalPropertyTypes",
-        "--target", "ES2020", "--module", module, "--moduleResolution", resolution,
-        "--typeRoots", "./no-ambient-types", resolution === "Bundler" ? "--noEmit" : "--noEmitOnError", fixture,
-      ], { cwd: dir, stdio: "inherit" })
-      typechecks.push(resolution)
-      console.log("Standalone Skill strict typecheck passed:", resolution)
-    }
-    execFileSync(process.execPath, ["scripts/interface-consumer.mjs"], { cwd: dir, stdio: "inherit" })
-    console.log("Standalone Skill compiled consumer passed")
-    const result = JSON.parse(
-      execFileSync(process.execPath, [join(installed, "scripts/cli.mjs"), "read", dir, "订单"], {
-        cwd: dir,
-        encoding: "utf8",
-      }),
-    )
-    assert.equal(result[0].id, "orders")
-    for (const path of [
-      "packages/shadcn/package.json",
-      "public/r/index.json",
-      "apps/demo-todo/public/r/index.json",
-      ".github/workflows/shadcn-registry-pages.yml",
-    ])
-      assert(!existsSync(path))
-    for (const path of [
-      "package.json",
-      "package-lock.json",
-      ".github/workflows/publish.yml",
-      "scripts/pack-release.mjs",
-      "docs/release.md",
-    ])
-      assert(!read(path).includes("shadcn"))
-    const log = execFileSync(process.execPath, ["scripts/pack-release.mjs"], { encoding: "utf8" })
-    const packed = log.match(/Verified release tarballs: (.*)/)[1]
-    const list = readdirSync(packed).filter((x) => x.endsWith(".tgz"))
-    assert.equal(list.length, 2)
-    assert(log.includes("NodeNext"))
-    return { list, isolated: true, typechecks, consumer: log.split("\n").filter((x) => x.includes("typecheck passed")) }
-  })
-  assert.equal(results.length, 9)
-  console.log("Interface E2E: 9/9")
 } finally {
-  await browser.close()
-  await vite?.close()
-  await todoPreview?.close()
-  web.close()
+  // EX-09 performs synchronous offline installs and compiler invocations.
+  // Dispose all interactive resources before blocking the event loop.
+  const closing = new Promise((resolve, reject) =>
+    web.close(error => error ? reject(error) : resolve()),
+  )
+  web.closeAllConnections()
+  await Promise.all([browser.close(), vite?.close(), todoPreview?.close(), closing])
 }
+
+await run("EX-09", async () => {
+  const installed = join(dir, "skills", "omniui")
+  cpSync("skills/omniui", installed, { recursive: true })
+  const entry = readFileSync(join(installed, "SKILL.md"), "utf8")
+  assert.ok(entry.includes("(references/voice-validation.md)"))
+  for (const [, file] of entry.matchAll(/\]\((references\/[\w.-]+\.md)(?:#[^)]*)?\)/g)) {
+    assert.ok(readFileSync(join(installed, file), "utf8").trim(), `Missing Skill reference ${file}`)
+  }
+  execFileSync(process.execPath, [join(installed, "examples/check-scan.mjs")], { cwd: dir, stdio: "inherit" })
+  execFileSync(process.execPath, [join(installed, "examples/check-directory.mjs")], { cwd: dir, stdio: "inherit" })
+  execFileSync(process.execPath, [join(installed, "examples/check-vocabulary.mjs")], { cwd: dir, stdio: "inherit" })
+  execFileSync(process.execPath, [join(installed, "examples/check-audit.mjs")], { cwd: dir, stdio: "inherit" })
+  execFileSync(process.execPath, [join(installed, "examples/check-selection.mjs")], { cwd: dir, stdio: "inherit" })
+  const fixture = "scripts/interface-consumer.mts"
+  mkdirSync(join(dir, "scripts"), { recursive: true })
+  cpSync(fixture, join(dir, fixture))
+  const typechecks = []
+  for (const [module, resolution] of [["ESNext", "Bundler"], ["NodeNext", "NodeNext"]]) {
+    execFileSync(process.execPath, [
+      resolve("node_modules/typescript/bin/tsc"), "--strict", "--exactOptionalPropertyTypes",
+      "--target", "ES2020", "--module", module, "--moduleResolution", resolution,
+      "--typeRoots", "./no-ambient-types", resolution === "Bundler" ? "--noEmit" : "--noEmitOnError", fixture,
+    ], { cwd: dir, stdio: "inherit" })
+    typechecks.push(resolution)
+    console.log("Standalone Skill strict typecheck passed:", resolution)
+  }
+  execFileSync(process.execPath, ["scripts/interface-consumer.mjs"], { cwd: dir, stdio: "inherit" })
+  console.log("Standalone Skill compiled consumer passed")
+  const result = JSON.parse(
+    execFileSync(process.execPath, [join(installed, "scripts/cli.mjs"), "read", dir, "订单"], {
+      cwd: dir,
+      encoding: "utf8",
+    }),
+  )
+  assert.equal(result[0].id, "orders")
+  for (const path of [
+    "packages/shadcn/package.json",
+    "public/r/index.json",
+    "apps/demo-todo/public/r/index.json",
+    ".github/workflows/shadcn-registry-pages.yml",
+  ])
+    assert(!existsSync(path))
+  for (const path of [
+    "package.json",
+    "package-lock.json",
+    ".github/workflows/publish.yml",
+    "scripts/pack-release.mjs",
+    "docs/release.md",
+  ])
+    assert(!read(path).includes("shadcn"))
+  const log = execFileSync(process.execPath, ["scripts/pack-release.mjs"], { encoding: "utf8" })
+  const packed = log.match(/Verified release tarballs: (.*)/)[1]
+  const list = readdirSync(packed).filter((x) => x.endsWith(".tgz"))
+  assert.equal(list.length, 2)
+  assert(log.includes("NodeNext"))
+  return { list, isolated: true, typechecks, consumer: log.split("\n").filter((x) => x.includes("typecheck passed")) }
+})
+assert.equal(results.length, 9)
+console.log("Interface E2E: 9/9")

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { parse } from "../scripts/interface.mjs"
+import { parse, discover, entry } from "../scripts/interface.mjs"
 
 const cli = fileURLToPath(new URL("../scripts/cli.mjs", import.meta.url))
 const root = mkdtempSync(join(tmpdir(), "interface-scan-"))
@@ -19,7 +19,10 @@ const run = (...args) =>
   JSON.parse(execFileSync(process.execPath, [cli, ...args], { encoding: "utf8", stdio: "pipe" }))
 const update = () => run("update", cfg, out)
 const check = () => run("check", cfg, out)
-const published = () => parse(read(join(out, "interface/index.md"))).filter((row) => row.kind === "Control")
+const published = () => {
+  const [root] = parse(read(join(out, "interface/index.md")))
+  return parse(read(join(out,"interface",root.catalog))).filter(row => row.kind === "Control")
+}
 const scan = () => run("scan", src, cfg)
 try {
   mkdirSync(src)
@@ -193,7 +196,8 @@ defineAction({id: "conditional"} || fallback)
   view("")
   const gone = update()
   assert.deepEqual(gone.removedDraftIds.sort(), [known.id, hidden.id].sort())
-  assert.deepEqual(gone.removedFiles, [])
+  assert(gone.removedFiles.some(path => path.includes("catalog-")))
+  for (const file of gone.removedFiles) assert.throws(() => read(join(out, file)), /ENOENT/)
   check()
   view(a + a)
   const repeated = update()
@@ -333,6 +337,108 @@ defineAction({id: "conditional"} || fallback)
   assert.throws(() => run("capture", "file:///app/index.html#/settings"), /local preview/)
   assert.throws(() => run("capture", "https://example.org/"), /local preview/)
   console.log("PASS six roots, overlap, exclusions, hash routing, drift and capture limits")
+
+  {
+    // The copy used by the agent should keep full evidence on disk, never in stdout.
+    const large = join(root, "large"), inventory = join(root, "private.json"), site = join(root, "site-brief")
+    mkdirSync(large)
+    const buttons = Array.from({length:1070}, (_, i) => '<button id="private-' + i + '"></button>')
+    writeFileSync(join(large, "index.html"), buttons.join("\n"))
+    const brief = (...args) => run("--brief", ...args)
+    assert.deepEqual(brief("scan", "--config", inventory, "large"), {
+      files:1, rows:1071, reviewed:0, hidden:0, pendingReview:1071, removed:0,
+    })
+    const full = JSON.parse(read(inventory))
+    assert.equal(full.inventory[0].controls.length, 1070)
+    assert.equal(full.public.length, 1071)
+    full.public[0].visibility = "forbidden"
+    full.public.at(-1).proof.reviewed = true
+    writeFileSync(inventory, JSON.stringify(full))
+    const rescan = brief("scan", large, inventory)
+    assert.deepEqual(rescan, {files:1, rows:1071, reviewed:1, hidden:1, pendingReview:1069, removed:0})
+    assert.deepEqual(JSON.parse(read(inventory)).public, full.public)
+    const generated = brief("generate", inventory, site)
+    assert.equal(generated.pending,1069)
+    assert(!JSON.stringify(generated).includes("private-"))
+    assert.equal(brief("update", inventory, site).changed, 0)
+    assert.throws(() => brief("check", inventory, site), error =>
+      error.status === 1 && /pending review/.test(error.stderr) && error.stderr.length < 150 &&
+      !error.stderr.includes("private-") && !error.stderr.includes("control-"))
+    assert.throws(() => brief("capture", "file:///private"), /brief expects/)
+    const entries = Array.from({length:1071}, (_,i) => ({
+      kind:"Capability",id:"c"+i,label:i===1070?"尾部能力":"普通能力"+i,proof:{reviewed:true},
+      ...(i===1070 ? {visibility:"demand"} : {}),
+    }))
+    const directory = join(root, "directory.json")
+    writeFileSync(directory, JSON.stringify({public:entries}))
+    brief("generate", directory, site)
+    assert.equal(brief("check", directory, site).pending, 0)
+    const load = path => read(join(site, path))
+    const start = entry(load("/llms.txt"))
+    const visits = []
+    const sdk = await discover(path => { visits.push(path); return load(path) })
+    assert.deepEqual(visits, ["/llms.txt",start,"/interface/catalog-" + sdk.revision + ".md"])
+    assert.equal(sdk.find("尾部")[0].id, "c1070")
+    assert(!load(start).includes("尾部能力"))
+    const seen = new Set(), ids = []
+    function visit(path) {
+      assert(!seen.has(path) && !path.includes("catalog-"))
+      seen.add(path)
+      const body = load(path), [header, ...rows] = parse(body)
+      assert.equal(header.revision, sdk.revision)
+      const links = [...body.matchAll(/^- \[.*?\]\(([^)]+)\)$/gm)]
+      assert(links.length <= 16 && rows.length <= 16)
+      ids.push(...rows.map(row => row.id))
+      for (const [, next] of links) visit(next)
+    }
+    visit(start)
+    assert.deepEqual(ids.sort(), entries.map(row => row.id).sort())
+    await assert.rejects(discover(p => p === start ? load(p).replace("./catalog-", "../catalog-") : load(p)), /invalid catalog/)
+    await assert.rejects(discover(p => p === visits[2] ? load(p).replace(sdk.revision,"old") : load(p)), /stale catalog/)
+    const overview = (...args) => execFileSync(process.execPath, [cli, "overview", site, ...args], {encoding:"utf8"})
+    const initial = overview()
+    assert(Buffer.byteLength(initial)<=1200 && initial.startsWith("<View "))
+    assert(initial.includes('count="1070"') && initial.includes('omitted="1062"') && !initial.includes("尾部能力"))
+    assert(overview("尾部").includes('id="c1070"'))
+    assert(overview("不可见").includes('count="0"'))
+    assert.equal(run("read",site,"尾部")[0].id,"c1070")
+    console.log("PASS large private rescan, bounded CLI output, drift rejection and on-demand lookup")
+  }
+  {
+    const source = join(root,"routes.html"), config = join(root,"routes.json"), site = join(root,"tree")
+    const routes = ["/settings", "/settings/appearance", "/tasks", "/share", "/hidden"]
+    writeFileSync(source, routes.map(page => '<a href="' + page + '">go</a>').join("\n"))
+    const rows = routes.map((page,i) => ({
+      kind:"Capability", id:"route"+i, page, label:["设置","外观","任务","分享","隐藏"][i],
+      visibility:i===4?"forbidden":i===3?"demand":"default", proof:{reviewed:true},
+    }))
+    writeFileSync(config, JSON.stringify({sources:[source], public:rows}))
+    const {path, catalogPath, revision} = run("generate", config, site)
+    const visited = []
+    const load = p => { visited.push(p); return read(join(site,p)) }
+    const follow = (body, label) => load(body.split("\n").find(line => line.startsWith("- [" + label))
+      .match(/\]\(([^)]+)\)$/)[1])
+    const rootPage = load(entry(load("/llms.txt")))
+    assert(!/appearance|分享|share|hidden/.test(rootPage))
+    const section = follow(rootPage,"设置")
+    assert(!section.includes("任务"))
+    const appearance = follow(section,"外观")
+    assert.equal(parse(appearance)[1].id,"route1")
+    assert.equal(visited.length,4)
+    assert(!visited.includes(catalogPath))
+    const more = follow(rootPage,"按需与条件入口")
+    assert.equal(parse(follow(more,"/share"))[1].id,"route3")
+    visited.length = 0
+    const sdk = await discover(load)
+    assert.deepEqual(visited, ["/llms.txt",path,catalogPath])
+    assert.equal(sdk.find("外观")[0].page,"/settings/appearance")
+    assert.equal(sdk.find("分享")[0].id,"route3")
+    assert.deepEqual(sdk.find("隐藏"),[])
+    const leaf = join(site,"interface/browse-" + revision + "/pages/settings/appearance/index.md")
+    writeFileSync(leaf, appearance + "drift")
+    assert.throws(() => run("check", config, site), /directory collision or drift/)
+    console.log("PASS public branch traversal, on-demand routes, independent SDK lookup and branch drift")
+  }
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

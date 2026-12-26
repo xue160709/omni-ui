@@ -232,6 +232,8 @@ export type VerificationResult =
 
 export type ActionPostconditionContext = {
   command: import("./command").CommandEnvelope
+  /** Aborted when a timed read-back expires. Never use this to cancel the write. */
+  signal?: AbortSignal
   before: InteractionSnapshot
   after: InteractionSnapshot
   targetBefore: InteractionObject
@@ -285,6 +287,7 @@ export type DomainActionSpec<TAction extends ActionPayload = ActionPayload> = {
   allowWhenModalOpen?: boolean
   conflictKey?: string | ((context: ActionContext) => string | undefined)
   postcondition?: ActionPostcondition
+  /** Positive values bound the entire read-back, including asynchronous checks. Omit for one check. */
   verificationTimeoutMs?: number
   execute?: ActionExecutor<TAction>
 }

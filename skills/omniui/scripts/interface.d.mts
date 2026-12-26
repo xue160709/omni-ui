@@ -1,9 +1,18 @@
+import type { ContextBudget, SelectionResult, SelectionView } from "./selection.mjs"
+export { measureContext, fitContext, parseSelector, resolveSelector, selectionMatches, selectionSession } from "./selection.mjs"
+export type {
+  ContextBudget, Selector, SelectionKey, SelectionMember, SelectionRow, SelectionView,
+  SelectionProof, SelectionResult, SelectionHost, SelectionProposal,
+} from "./selection.mjs"
 // Declarations for the adjacent, dependency-free interface.mjs. Parsed attributes
 // are strings, including live sequence numbers. Only validated fields are required.
 export type Visibility = "default" | "conditional" | "demand" | "forbidden"
 export type InterfaceRow = Readonly<{
   kind: "Interface"
   version: "1"
+  catalog?: string
+  parts?: string
+  vocabulary?: "./vocabulary.md"
   revision: string
   id?: never
   label?: never
@@ -13,6 +22,8 @@ type Named = { id: string; label?: string }
 export type CapabilityRow = Readonly<
   Named & {
     kind: "Capability"
+    /** Only on the matching owner inside an approved detail, never on the catalog entry. */
+    purpose?: string
     page?: string
     input?: string
     search?: string
@@ -38,9 +49,17 @@ export type TemplateRow = Readonly<
     page?: string
     key?: string
     selection?: string
+    fields?: string
     detail?: never
   }
 >
+export type CollectionRow = Readonly<Named & {
+  kind: "Collection"
+  page: string
+  resolve: string
+  fields?: string
+  detail?: never
+}>
 export type ActionRow = Readonly<
   Named & {
     kind: "Action"
@@ -60,14 +79,19 @@ export type LookupRow = Readonly<
     detail?: never
   }
 >
-export type PageRow = CapabilityRow | ControlRow | TemplateRow | ActionRow
+export type PageRow = CapabilityRow | ControlRow | TemplateRow | CollectionRow | ActionRow
 export type StaticRow = InterfaceRow | PageRow | LookupRow
 export type StaticDocument = readonly [InterfaceRow, ...(PageRow | LookupRow)[]]
+export function checkDetailOwner(
+  owner: string,
+  part: StaticDocument,
+  registry: ReadonlyMap<string, { kind: string; visibility?: Visibility; page?: string; component?: string }>,
+): void
 
 type Frame = { revision?: string; window?: string; epoch?: string; seq?: string; selected?: string }
 export type LiveRow = Readonly<Frame & { kind: "Live"; page?: string; count?: string }>
 export type DeltaRow = Readonly<Frame & { kind: "Delta"; base?: string }>
-export type ItemRow = Readonly<Named & { kind: "Item"; ref?: string; due?: string; version?: string }>
+export type ItemRow = Readonly<Named & { kind: "Item"; ref?: string; version?: string }>
 export type DynamicRow = LiveRow | DeltaRow | ItemRow
 
 export function safePath(path: string): string
@@ -82,30 +106,50 @@ export interface ContextTarget {
   id: EntityId
   version: string | number
   label?: string
-  due?: string
 }
-export interface ContextOptions {
+export interface ContextOptions<T extends ContextTarget = ContextTarget> {
+  level?: "summary" | "actions"
   intent?: string
-  collaboration?: boolean
+  promote?: readonly string[]
+  collection?: string
+  total?: number
+  budget?: ContextBudget
+  maxTargets?: number
   allowed?: readonly string[]
-  disclose?: readonly ("label" | "due")[]
+  disclose?: readonly ("label" | ([T] extends [never] ? never : Extract<keyof T, string>))[]
 }
 export interface PageContext {
   page: string
   controls: PageRow[]
-  targets: ContextTarget[]
+  targets: (ContextTarget & Record<string, SearchValue | undefined>)[]
+  selectedCount: number
+  collection?: string
+  total?: number
+  omittedTargetCount?: number
+  omittedControlCount?: number
 }
 export interface Catalog {
   revision: string
+  overview(intent?: string, budget?: ContextBudget): string
   summary(): { id: string; label: string | undefined; page: string | undefined }[]
   find(intent: string): CapabilityRow[]
-  context<T extends ContextTarget>(page: string, targets: readonly T[], options?: ContextOptions): PageContext
+  resolve(id: string, view: SelectionView, input: unknown): SelectionResult
+  describe<T extends ContextTarget>(page: string, targets: readonly T[], options?: ContextOptions<T>): string
+  context<T extends ContextTarget>(page: string, targets: readonly T[], options?: ContextOptions<T>): PageContext
 }
+type CorrectNavigation = ReturnType<typeof import("./vocabulary.mjs").createNavigationCorrector>
+export function parseVocabulary(text: string, rows: StaticDocument): CorrectNavigation
 export interface InterfaceIndex extends Catalog {
+  correctNavigation: CorrectNavigation
   rows: StaticDocument
-  detail(id: string, permitted: (id: string) => Awaitable<boolean>): Promise<StaticDocument>
+  /** Authorize before the read, then check the frozen public declarations again, including children. */
+  detail(id: string, permitted: (id: string, part?: StaticDocument) => Awaitable<boolean>): Promise<StaticDocument>
 }
 export function catalog(rows: StaticDocument): Catalog
+type ReadDocument = (path: string) => Awaitable<string>
+export function assembleCatalog(parts: readonly string[], revision: string): StaticDocument
+export function createDiscovery(read: ReadDocument): () => Promise<InterfaceIndex>
+export function verifyDiscovery(read: ReadDocument): Promise<{ revision: string; declarations: number; details: number }>
 export function discover(read: (path: string) => Awaitable<string>): Promise<InterfaceIndex>
 
 export type SearchValue = string | number | boolean
@@ -146,3 +190,7 @@ export function search<F extends object & { [K in keyof F]: SearchValue }>(
   filters: F extends readonly unknown[] ? never : F,
   host: SearchHost<F> | NavigationHost,
 ): Promise<SearchResult>
+export function describeSearch(result: SearchResult, options?: {
+  disclose?: readonly string[]
+  budget?: ContextBudget
+}): string

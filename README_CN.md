@@ -58,7 +58,7 @@ stateDiagram-v2
 ## 状态
 
 当前状态：alpha。
-包版本：`0.3.0`。
+包版本：`0.4.0`。
 协议版本：`1.0`。
 
 [更新记录](CHANGELOG.md) · [从 0.1.0 升级](docs/release.md#upgrading-from-010)
@@ -68,7 +68,7 @@ stateDiagram-v2
 大多数 React 项目只需要：
 
 ```bash
-npm install @xue160709/omni-ui-react@0.3.0
+npm install @xue160709/omni-ui-react@0.4.0
 ```
 
 AI Bridge 从 `0.2.0` 开始提供。已使用 `0.1.0` 的项目应同时升级直接依赖的 Core 和 React。

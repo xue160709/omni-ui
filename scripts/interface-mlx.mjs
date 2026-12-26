@@ -32,7 +32,8 @@ try {
   await click("改到周五")
   await page.locator(".metrics").waitFor({ timeout: 50000 })
   const result = JSON.parse(await page.locator("pre").textContent())
-  console.log(JSON.stringify({ proposal: result.proposal, status: result.receipt?.status }))
+  console.log(JSON.stringify({ proposal: result.proposal, status: result.receipt?.status,
+    elapsedMs: result.elapsedMs, usage: result.usage, contextBytes:Buffer.byteLength(JSON.stringify(result.context)) }))
   assert.equal(result.receipt?.status, "committed")
   assert.equal(result.proposal.target, "todo.report")
   assert.equal(result.proposal.params.due, "周五")

@@ -1559,7 +1559,6 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
               type: "resolution.completed",
               status: "ready",
               at: phase.at,
-              dispatchPhase: phase,
             })
           }
           if (next.status === "ready") {
@@ -1591,11 +1590,14 @@ export function MultimodalProvider(props: MultimodalProviderProps) {
         }
         if (next === turn) {
           const phaseStatus = next.status
-          if (
-            phaseStatus === "validating" ||
-            phaseStatus === "executing" ||
-            phaseStatus === "verifying"
-          ) {
+          // A batch shares one forward-only turn. Each child's phases were recorded above.
+          // Do not replay the second child's validation over the first child's settled execution.
+          const last = next.phaseHistory.at(-1)
+          if ((!last?.state || last.state === "started") && (
+            (phaseStatus === "validating" && phase.phase === "validation") ||
+            (phaseStatus === "executing" && phase.phase === "execution") ||
+            (phaseStatus === "verifying" && phase.phase === "verification")
+          )) {
             next = transitionTurn(next, {
               type: "dispatch.phase",
               status: phaseStatus,
