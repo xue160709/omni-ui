@@ -66,7 +66,6 @@ function registry(adapter, snapshot) {
     if (f.destination === true && !f.page) throw Error("destination needs a page")
     if (["direct", "context", "confirm"].includes(f.mode) && !text(f.action))
       throw Error("missing host action: " + f.id)
-    if (f.confirm === "required" && f.mode === "direct") throw Error("confirmation cannot be direct")
     if (f.mode === "confirm" && !f.requires?.length) throw Error("missing confirmation prerequisites")
     for (const list of [f.requires, f.controlIds, f.handlers])
       if (list !== undefined && (!Array.isArray(list) || !list.every(text))) throw Error("invalid binding list")
@@ -195,7 +194,7 @@ function associate(row, rule, features) {
 
 // This exception needs a literal local address and a complete host review of
 // every exact source. Never apply it to actions, general rules or a parent route.
-function fixedDestination(f, byKey, rules) {
+function fixedDestination(f, byKey, rules, resolverHash) {
   const links = f.fixedLinks
   if (
     !Array.isArray(links) ||
@@ -234,6 +233,17 @@ function fixedDestination(f, byKey, rules) {
       (target.destinationHash && target.destinationHash !== literal.destinationHash)
     )
       throw Error("invalid or stale fixed link proof: " + row.key)
+    if (target.base) {
+      const expected = target.base.literal ? literal.page : literal.page.split("/").at(-1)
+      if (
+        target.keyHash !== literal.keyHash ||
+        target.base.hash !== digest(expected) ||
+        proof.baseHash !== digest(literal.page) ||
+        !resolverHash ||
+        proof.resolverHash !== resolverHash
+      )
+        throw Error("invalid or stale fixed link base proof: " + row.key)
+    }
   }
   return literal.destinationHash
 }
@@ -252,7 +262,8 @@ function verify(adapter, features, all, resolverHash) {
   }
   for (const f of features.values()) {
     if (!f.keys.length && f.standalone !== true) throw Error("orphan feature: " + f.id)
-    const destinationHash = f.fixedLinks === undefined ? undefined : fixedDestination(f, byKey, adapter.rules)
+    const destinationHash =
+      f.fixedLinks === undefined ? undefined : fixedDestination(f, byKey, adapter.rules, resolverHash)
     const effects = new Map()
     const origins = f.keys.sort().map((key) => {
       const row = byKey.get(key)
@@ -400,6 +411,45 @@ function guardPrivate(rows, features, base) {
   for (const row of base?.public ?? []) if (row.proof?.reviewed === true) check(row)
 }
 
+// An audited executor keeps its restrictions across feature renames. Only an
+// explicit Action proof links two IDs. Labels, templates and pages are not aliases.
+function guardActions(features, base) {
+  const required = new Set(),
+    forbidden = new Set(),
+    aliases = new Map()
+  function visit(row, reviewed = false, hidden = false) {
+    reviewed ||= row.proof?.reviewed === true
+    hidden ||= row.visibility === "forbidden"
+    if (row.kind === "Action" && (reviewed || hidden) && text(row.id)) {
+      if (hidden) forbidden.add(row.id)
+      else if (row.confirm === "required") required.add(row.id)
+      const sdk = row.proof?.sdk
+      if (text(sdk) && sdk !== row.id) {
+        for (const [from, to] of [
+          [row.id, sdk],
+          [sdk, row.id],
+        ]) {
+          if (!aliases.has(from)) aliases.set(from, new Set())
+          aliases.get(from).add(to)
+        }
+      }
+    }
+    for (const detail of row.detailRows ?? []) visit(detail, reviewed, hidden)
+  }
+  for (const row of base?.public ?? []) visit(row)
+  for (const f of features.values())
+    for (const detail of f.detailRows ?? []) visit(detail, f.reviewed === true, f.visibility === "forbidden")
+  // Set iteration includes newly added aliases, even when proofs are out of order.
+  for (const policy of [forbidden, required])
+    for (const id of policy) for (const alias of aliases.get(id) ?? []) policy.add(alias)
+  for (const f of features.values()) {
+    if (!["direct", "context", "confirm"].includes(f.mode)) continue
+    if (forbidden.has(f.action)) throw Error("forbidden action binding: " + f.id)
+    if ((f.confirm === "required" || required.has(f.action)) && (f.mode !== "confirm" || f.confirm === "none"))
+      throw Error("confirmation required for action: " + f.id)
+  }
+}
+
 export function analyze(inventory, adapterPath) {
   const adapter = readJSON(adapterPath)
   if (adapter.version !== 1) throw Error("expected adapter version 1")
@@ -433,6 +483,7 @@ export function analyze(inventory, adapterPath) {
   const all = [...rows, ...additional]
   if (new Set(all.map((r) => r.key)).size !== all.length) throw Error("duplicate observation")
   const features = registry(adapter, snapshot)
+  guardActions(features, base)
   guardPrivate(all, features, base)
   const mapping = mapRules(adapter.rules ?? [], all, features)
   for (const row of all) associate(row, mapping.get(row.key), features)

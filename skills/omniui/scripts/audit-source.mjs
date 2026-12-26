@@ -38,10 +38,50 @@ function linkModifier({ attrs, spread }) {
   }
 }
 
+// Admit only a module-leading const after static imports/directives. Unknown
+// references anywhere in the file may bind or shadow the name, so fail closed.
+function moduleBase(code, name, controls) {
+  if (code.includes("\\u")) return
+  const header =
+    /\s+|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|import\s+(?:[\w$,*{}\s]+?\bfrom\s*)?(?:"[^"\\\r\n]+"|'[^'\\\r\n]+')\s*;?|(["'])use (?:client|strict)\1\s*;?/y
+  let start = 0
+  while (header.exec(code)) start = header.lastIndex
+  const declaration =
+    /^(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*(?:(["'])(\/[\w/-]*)\2|[A-Za-z_$][\w$]*\s*\(\s*(["'])([\w-]{1,80})\4\s*\))/.exec(
+      code.slice(start),
+    )
+  if (!declaration || declaration[1] !== name) return
+  const end = start + declaration[0].length
+  // A newline can continue an expression (e.g. .replace(), + suffix, || fallback).
+  if (
+    !/^(?:[ \t]*;|[ \t]*(?:\/\/[^\r\n]*)?\r?\n\s*(?:export|const|let|var|function|class|interface|type|async|import)\b)/.test(
+      code.slice(end),
+    )
+  )
+    return
+  for (const ref of code.matchAll(/[A-Za-z_$][\w$]*/g)) {
+    if (ref[0] !== name || (ref.index >= start && ref.index < end)) continue
+    const before = code.slice(Math.max(0, ref.index - 160), ref.index)
+    const after = code.slice(ref.index + name.length)
+    if (/[\w$:-]+\s*=\s*\{\s*$/.test(before) && /^\s*\}(?!\s*=)/.test(after)) continue
+    if (!/^\s*,\s*\{/.test(after)) return
+    if (/(?:=>|\breturn)[ \t]*[A-Za-z_$][\w$]*\s*\(\s*$/.test(before)) continue
+    if (
+      /\bhref\s*=\s*\{\s*[A-Za-z_$][\w$]*\s*\(\s*$/.test(before) &&
+      controls.some((n) => n.tag === "a" && n.index < ref.index && ref.index < n.end)
+    )
+      continue
+    return
+  }
+  const path = declaration[3]
+  if (path && routePath(path) !== path) return
+  return { literal: !!path, hash: digest(path ?? declaration[5]) }
+}
+
 // In-memory review aids only. Never send the query, helper, or argument to a
 // report or evaluate an expression. A helper alone cannot establish a destination.
 export const fixedCandidate = Symbol("fixed link")
-function fixedLink(node, path) {
+function fixedLink(node, path, resolveBase) {
   const { attrs, expressions } = node
   if (node.tag !== "a" || node.ambiguous || node.protectedSource || linkModifier(node)) return
   for (const name of attrs.keys())
@@ -60,11 +100,18 @@ function fixedLink(node, path) {
       /password|credential|token|secret|api[-_]?key|auth|session/i.test(m[2])
     )
       return
-    return { page: m[1], destinationHash: digest(literal), valueHash: digest(m[3]) }
+    return { page: m[1], destinationHash: digest(literal), keyHash: digest(m[2]), valueHash: digest(m[3]) }
   }
   if (!/\.(?:[jt]sx?|mjs)$/i.test(path)) return
   const helper = /^[A-Za-z_$][\w$]*\s*\(\s*(["'])([\w-]{1,80})\1\s*\)$/.exec(expressions.get("href"))
   if (helper) return { valueHash: digest(helper[2]) }
+  const alias =
+    /^[A-Za-z_$][\w$]*\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*\{\s*([A-Za-z]\w{0,63})\s*:\s*(["'])([\w-]{1,80})\3\s*\}\s*\)$/.exec(
+      expressions.get("href"),
+    )
+  if (!alias) return
+  const base = resolveBase(alias[1])
+  if (base) return { base, keyHash: digest(alias[2]), valueHash: digest(alias[4]) }
 }
 
 function hints(code, node, ordinal) {
@@ -280,6 +327,11 @@ export function observeInventory(file, adapterPath, adapter) {
     false,
     (path, { code, controls, wrapped, definitions: actions }) => {
       if (resolverSources) resolverSources.push([path, digest(normalize(code))])
+      const bases = new Map()
+      const resolveBase = (name) => {
+        if (!bases.has(name)) bases.set(name, moduleBase(code, name, controls))
+        return bases.get(name)
+      }
       for (const [i, node] of wrapped.entries()) {
         const { wrapper, tag, domId, id, index } = node
         const component =
@@ -293,7 +345,7 @@ export function observeInventory(file, adapterPath, adapter) {
         path,
         controls.map((node, i) => {
           const row = hints(code, node, i + 1)
-          if (resolverSources && row.category === "dynamic") row[fixedCandidate] = fixedLink(node, path)
+          if (resolverSources && row.category === "dynamic") row[fixedCandidate] = fixedLink(node, path, resolveBase)
           return row
         }),
       )

@@ -40,6 +40,8 @@ description: 为现有网站或桌面软件扫描并生成可读取的类 MDX �
 
 ## 验收
 
+判定切换标签或页面是否只读时，从点击事件追到父组件回调，再查失焦、卸载和刷新是否触发保存。用无改动和有未保存草稿两种状态核对实际写入与回执。副作用未查明先排除，已证实的写入单独核实确认策略，见[页面操作核验](references/coverage.md#页面操作核验)。
+
 用目标项目的测试和构建命令验证。覆盖原点击路径、指向正确行、缺少目标、参数非法、等待时换行、取消与重复确认。分别说明模型提议、SDK 回执、业务数据变化。报告改动文件、保留的原逻辑和未验证项。
 
 在 OmniUI 源码仓库内用 `npm run test:desktop` 复跑桌面反例，按需对照 `docs/release.md`、`examples/react-vite-minimal/src/App.tsx`、`examples/react-ai-bridge/src/App.tsx` 和 `docs/guides/ai-bridge.zh-CN.md`。在外部项目中以实际安装版本为准。

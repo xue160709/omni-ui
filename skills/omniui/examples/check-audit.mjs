@@ -2,6 +2,8 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { analyze } from "../scripts/audit.mjs"
+import { observeInventory } from "../scripts/audit-source.mjs"
+import { scan } from "../scripts/scan.mjs"
 import { inspectSource } from "../scripts/collect.mjs"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs"
@@ -9,7 +11,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { discover, search } from "../scripts/interface.mjs"
-import { voice } from "../scripts/session.mjs"
+import { operations, voice } from "../scripts/session.mjs"
 
 const cli = fileURLToPath(new URL("../scripts/cli.mjs", import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), "omni-audit-"))
@@ -376,6 +378,8 @@ function Panel(){return <>
     "PASS native and wrapped sensitivity, dynamic deny, explicit false, inheritance and registry bypasses",
   )
   await checkFixedLinks()
+  await checkConfirmation()
+  await checkBaseAlias()
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }
@@ -574,5 +578,358 @@ async function checkFixedLinks() {
   assert.throws(() => inspect(adapter), /stale fixed link proof/)
   console.log(
     "PASS fixed link proofs, full voice destination, private projection, stale and incompatible effects",
+  )
+}
+
+// A feature name, fresh receipt or switch to context must not downgrade an
+// existing action. Exercise a real proposal, cancellation and private write.
+async function checkConfirmation() {
+  mkdirSync(join(dir, "actions"))
+  save(
+    "actions/View.tsx",
+    `const route = {path:"/tasks"}
+    const archive = defineAction({id:"sdk.archive"})
+    function View(){return <button id="archive-task" onClick={archive}>Archive</button>}`,
+  )
+  run("scan", "actions", "action-inventory.json")
+  const template = { kind: "Template", id: "task", page: "/tasks" }
+  const action = { kind: "Action", id: "task.archive", ref: "task", effect: "Archive", confirm: "required" }
+  const sibling = { ...action, id: "task.close" }
+  const base = {
+    sources: ["actions/View.tsx"],
+    public: [
+      { ...template, proof: { reviewed: true } },
+      { ...action, proof: { reviewed: true, sdk: "sdk.archive" } },
+      {
+        kind: "Capability",
+        id: "tasks",
+        label: "Archive",
+        page: "/tasks",
+        proof: { reviewed: true },
+        detailRows: [template, sibling],
+      },
+    ],
+  }
+  const feature = {
+    id: "archive",
+    label: "Archive",
+    action: "sdk.archive",
+    sdk: true,
+    reviewed: true,
+    basis: "host policy",
+    controlIds: ["archive-task"],
+    mode: "confirm",
+    confirm: "required",
+    requires: ["selected task"],
+    layer: "L1",
+  }
+  // Same page and label, separate executor.
+  const open = {
+    id: "tasks",
+    label: "Archive",
+    destination: true,
+    page: "/tasks",
+    layer: "L1",
+    action: "tasks.open",
+    reviewed: true,
+    basis: "router",
+    mode: "direct",
+  }
+  const adapter = { version: 1, baseConfig: "action-base.json", registry: [feature, open] }
+  const inspect = (data, config = base) => {
+    save("action-base.json", config)
+    save("action-adapter.json", data)
+    return analyze(join(dir, "action-inventory.json"), join(dir, "action-adapter.json")).report
+  }
+  const draft = inspect(adapter)
+  const selected = { id: "task-1", version: 1 }
+  let writes = 0
+  const host = operations({
+    snapshot: () => selected,
+    authorize: ({ action }) => action === feature.action,
+    resolve: ({ action }) => ({ action, target: selected.id, confirm: true }),
+    inScope: (before) => before.id === selected.id,
+    commit(requestId, plan) {
+      save("private/archive.json", { requestId, archived: plan.target, writes: ++writes })
+      return { requestId, committed: true }
+    },
+  })
+  const speech = voice((source) => {
+    const turn = host.begin()
+    return {
+      source,
+      cancel: turn.cancel,
+      submit: (text) => text === "Archive" && turn.propose({ action: feature.action }),
+    }
+  })
+  const proposal = async () => {
+    speech.start("window")
+    const pending = await speech.final("window", "Archive")
+    assert.equal(pending.status, "needs_confirmation")
+    assert.equal(writes, 0)
+    return pending
+  }
+  const cancelled = await proposal()
+  cancelled.cancel()
+  assert.equal((await cancelled.approve()).status, "stale")
+  assert.throws(() => read("private/archive.json"), /ENOENT/)
+  const confirmed = await proposal()
+  const { status, requestId } = await confirmed.approve()
+  assert.equal(status, "changed")
+  assert.equal((await confirmed.approve()).status, "stale")
+  assert.deepEqual(JSON.parse(read("private/archive.json")), { requestId, archived: selected.id, writes: 1 })
+  const evidence = [
+    {
+      feature: feature.id,
+      binding: draft.features[0].binding,
+      via: "voice-final",
+      passed: true,
+      receipt: requestId,
+      assertion: "cancelled zero writes, confirmed one",
+    },
+  ]
+  const good = inspect({ ...adapter, evidence })
+  assert.equal(good.features[0].status, "verified")
+  assert.equal(good.rows.find((r) => r.id === "archive-task").outcome, "confirm")
+  assert.equal(good.rows.find((r) => r.page === "/tasks").mode, "direct")
+  assert.equal(good.summary.voiceDirect, 0)
+  const cliArgs = ["action-inventory.json", "action-adapter.json"]
+  run("audit", ...cliArgs, "private/confirmed.json")
+  run("audit", ...cliArgs, "private/confirmed.json", "--check")
+  run("layers", ...cliArgs, "action-stage")
+  const index = await discover((p) => read("action-stage" + p))
+  const detail = await index.detail("tasks", () => true)
+  assert(detail.some((r) => r.id === sibling.id && r.confirm === "required"))
+  const attempt = (patch, config = base) =>
+    inspect(
+      {
+        ...adapter,
+        registry: [
+          {
+            ...feature,
+            sdk: false,
+            confirm: undefined,
+            requires: [],
+            ...patch,
+          },
+          open,
+        ],
+      },
+      config,
+    )
+  const rejected = /confirmation required for action/
+  for (const mode of ["direct", "context"]) {
+    for (const action of ["task.archive", "sdk.archive", "task.close"])
+      assert.throws(() => attempt({ mode, action }), rejected)
+    assert.throws(() => attempt({ mode, action: "custom", confirm: "required" }, { public: [] }), rejected)
+    assert.throws(
+      () => attempt({ mode, action: "custom", detailRows: [{ ...sibling, id: "custom" }] }),
+      rejected,
+    )
+    assert.throws(() => attempt({ mode, confirm: "none" }), rejected)
+  }
+  assert.throws(() => run("layers", ...cliArgs, "rejected-stage"), rejected)
+  assert.throws(() => read("rejected-stage/llms.txt"), /ENOENT/)
+  assert.throws(() => attempt({ mode: "confirm", requires: ["selection"], confirm: "none" }), rejected)
+  assert.throws(() => attempt({ mode: "confirm" }), /missing confirmation prerequisites/)
+  const alias = { ...base.public[1], id: "task.alias", confirm: "none" }
+  const shared = { ...base, public: [alias, ...base.public] }
+  assert.throws(() => attempt({ mode: "direct", action: alias.id }, shared), rejected)
+  const banned = structuredClone(shared)
+  banned.public[2].visibility = "forbidden"
+  for (const mode of ["direct", "context", "confirm"])
+    for (const action of ["task.archive", "sdk.archive", alias.id])
+      assert.throws(
+        () => attempt({ mode, action, id: "renamed", requires: ["selection"] }, banned),
+        /forbidden action/,
+      )
+  const nested = structuredClone(base)
+  nested.public[2].detailRows[1].visibility = "forbidden"
+  assert.throws(() => attempt({ mode: "direct", action: sibling.id }, nested), /forbidden action/)
+  for (const mode of ["discover", "navigate", "none"])
+    assert.equal(attempt({ mode, confirm: "required" }).features[0].mode, mode)
+  assert.equal(attempt({ mode: "context", action: "task.edit" }).features[0].mode, "context")
+  assert.throws(() => inspect({ ...adapter, evidence, revision: "changed" }), /stale evidence/)
+  console.log(
+    "PASS reviewed action confirmation, SDK aliases, private writes, forbidden actions and independent navigation",
+  )
+}
+
+// Only the reviewed literal and an exact, immutable module base may share a
+// destination. Recompute the ordinary hashes even on negative cases so an old
+// source hash cannot mask a syntax or scope failure.
+async function checkBaseAlias() {
+  const source = "alias-src"
+  mkdirSync(join(dir, source))
+  const inventory = join(dir, "aliases.json")
+  const config = join(dir, "alias-adapter.json")
+  const target = "/work/cards?tab=grid"
+  const sha = (s) => createHash("sha256").update(s).digest("hex")
+  const helpers =
+    "export const section = id => '/work/' + id\nexport const select = (page, {tab}) => page + '?tab=' + tab"
+  const imports = "import { section, select } from './routes'\n"
+  const declaration = "const root = section('cards')"
+  const expression = "select(root, { tab: 'grid' })"
+  const panel = (base = declaration, expr = expression, extra = "", arg = "", inside = "") => `${imports}${base}
+    function Panel(${arg}) { ${inside}
+      const other = (flags) => select(root, { tab: 'grid', ...flags })
+      return <><View to={root}/><a id="builder" data-mm-label="All" href={${expr}} ${extra}>All</a></>
+    }`
+  save("alias-src/routes.ts", helpers)
+  save("alias-src/Home.tsx", '<a id="literal" href="/work/cards?tab=grid">Cards</a>')
+  const feature = {
+    id: "cards.grid",
+    label: "Cards",
+    action: "view.open",
+    params: { id: "cards.grid" },
+    page: "/work/cards",
+    mode: "direct",
+    layer: "L1",
+    reviewed: true,
+    readOnly: true,
+    basis: "checked static route builders and imports",
+    fixedLinks: [],
+  }
+  const adapter = { version: 1, registry: [feature], rules: [], evidence: [] }
+  const check = () => {
+    save("alias-adapter.json", adapter)
+    return analyze(inventory, config).report
+  }
+  const prepare = (body) => {
+    save("alias-src/Panel.tsx", body)
+    scan(join(dir, source), inventory)
+    const snapshot = observeInventory(inventory, config, adapter)
+    const links = ["literal", "builder"].map((id) => {
+      const { key, sourceHash, targetHash } = snapshot.rows.find((r) => r.id === id)
+      return { key, sourceHash, targetHash, destinationHash: sha(target) }
+    })
+    feature.fixedLinks = links
+    adapter.rules = [{ match: { keys: links.map((p) => p.key) }, feature: feature.id }]
+    adapter.evidence = []
+    return Object.assign(links[1], { baseHash: sha("/work/cards"), resolverHash: snapshot.resolverHash })
+  }
+  const alias = prepare(panel())
+  for (const field of ["baseHash", "resolverHash"]) {
+    const saved = alias[field]
+    for (const bad of [undefined, sha("old")]) {
+      alias[field] = bad
+      assert.throws(check, /fixed link base proof/)
+    }
+    alias[field] = saved
+  }
+  const draft = check()
+  assert.equal(draft.summary.voiceDirect, 0)
+  const args = ["aliases.json", "alias-adapter.json"]
+  run("layers", ...args, "alias-stage")
+  const index = await discover((p) => read("alias-stage" + p))
+  const body =
+    read("alias-stage/llms.txt") +
+    readdirSync(join(dir, "alias-stage/interface"))
+      .map((p) => read("alias-stage/interface/" + p))
+      .join("")
+  for (const privateValue of [
+    "?tab",
+    "baseHash",
+    "resolverHash",
+    "control-",
+    "Panel.tsx",
+    ...Object.values(alias),
+  ])
+    assert(!body.includes(privateValue))
+  let current = "/home",
+    selected,
+    count = 0
+  const speech = voice((source) => ({
+    source,
+    cancel() {},
+    submit(text) {
+      const hits = index.find(text)
+      if (hits.length !== 1 || hits[0].id !== feature.id || current === target) return
+      current = "/work/cards?tab=grid"
+      selected = new URL(current, "https://local.invalid").searchParams.get("tab")
+      return "nav-" + ++count
+    },
+  }))
+  speech.start("window")
+  const receipt = await speech.final("window", "Cards")
+  speech.start("window")
+  assert.equal(await speech.final("window", "Cards"), undefined)
+  assert.equal(current, target)
+  assert.equal(selected, "grid")
+  assert.equal(count, 1)
+  adapter.evidence = [
+    {
+      feature: feature.id,
+      binding: draft.features[0].binding,
+      via: "voice-final",
+      passed: true,
+      receipt,
+      assertion: "one navigation, selected view and full URL",
+      destinationHash: sha(current),
+    },
+  ]
+  assert.equal(check().summary.voiceDirect, 2)
+  assert.equal(check().summary.features.voiceDirect, 1)
+  run("audit", ...args, "private/aliases.json")
+  run("audit", ...args, "private/aliases.json", "--check")
+  run("layers", ...args, "alias-stage", "--check")
+  assert(!read("private/aliases.json").includes("?tab="))
+  save("alias-src/routes.ts", helpers.replace("tab=", "sort="))
+  assert.throws(check, /fixed link base proof/)
+  alias.resolverHash = observeInventory(inventory, config, adapter).resolverHash
+  assert.throws(check, /stale evidence/)
+  save("alias-src/routes.ts", helpers)
+  const deny = (body) => {
+    prepare(body)
+    assert.throws(check, /fixed link|forbidden source/)
+  }
+  for (const base of [
+    "let root = section('cards')",
+    "var root = '/work/cards'",
+    "const root = current",
+    "const root = section(kind)",
+    "const root = section('other')",
+    "const root = '/other/cards'",
+    "const root = '/work/cards?tab=grid'",
+    "const root = section('cards') || fallback",
+    declaration + "\n+ suffix",
+    "/* " + declaration + " */",
+    "const unrelated = '/work/cards'",
+  ])
+    deny(panel(base))
+  for (const expr of [
+    "select(input, { tab: 'grid' })",
+    "select(root, { sort: 'grid' })",
+    "select(root, { tab: 'list' })",
+    "select(root, { tab: term })",
+    "select(root, { tab: 'grid', ...flags })",
+    "select(root, { tab: 'grid', extra: 'a' })",
+    "select(root, { [tab]: 'grid' })",
+    "select(root, { tab: 'grid' }) + hash",
+    "select(root, { tab: getTab() })",
+  ])
+    deny(panel(declaration, expr))
+  for (const attrs of ["download", 'target="_blank"', "onClick={intercept}", "{...props}", "data-mm-sensitive"])
+    deny(panel(declaration, expression, attrs))
+  for (const arg of ["root", "{ root }", "{ input: root }", "[root]"])
+    deny(panel(declaration, expression, "", arg))
+  for (const inside of [
+    "const root = '/work/cards';",
+    "var root;",
+    "function nested(root) {}",
+    "root = other;",
+  ])
+    deny(panel(declaration, expression, "", "", inside))
+  deny(panel("", expression, "", "", declaration + ";"))
+  prepare(panel("const root = '/work/cards';"))
+  assert.equal(check().features[0].status, "untested")
+  save(
+    "alias-src/Home.tsx",
+    imports + declaration + ';\nfunction Home(){return <a id="literal" href={' + expression + "}>Cards</a>}",
+  )
+  prepare(panel())
+  assert.throws(check, /matching local literal/)
+  console.log(
+    "PASS fixed base alias, exact query key, lexical scope, resolver revision, full destination and privacy",
   )
 }
