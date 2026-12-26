@@ -1,24 +1,31 @@
 # OmniUI
 
-[零 SDK 界面发现](skills/omniui/references/discovery.md) · [端到端验收与语音直达](docs/guides/interface-validation.zh-CN.md)
-
 [English](README.md) | [中文](README_CN.md)
 
-OmniUI 让已有 React 页面在不更换 UI 组件库、不接管业务状态的前提下，安全支持文本、语音和 AI 辅助命令。
+让用户说「打开设置」就能直达页面，或选中一条待办后说「把这个改到周五」。**先安装 OmniUI Skill，再把接入和验证交给编程助手。** 无需预先选择或安装 SDK。
 
-OmniUI 不拥有你的业务状态。业务 action 和 executor 由应用自己拥有。模型不能直接调用业务代码，只能提出候选命令，再由本地校验、策略、确认和 executor 执行。
+## 1. 在目标项目中安装 Skill
 
-## 从哪里开始
+以 Codex 为例，在你的应用根目录运行以下命令。需要 Node.js 22 或更高版本。
 
-| 你的目标 | 入口 | 可运行示例 |
-| --- | --- | --- |
-| 让已有页面支持“完成这个”等指令 | **OmniUI SDK** · [React](packages/react/) 和 [Core](packages/core/) | [本地规则，无需模型](examples/react-vite-minimal/) |
-| 让现有助手操作页面 | **OmniUI AI Bridge** · [React 的可选子路径](packages/react/src/ai-bridge/) | [助手提议和确认](examples/react-ai-bridge/) |
-| 让编程助手帮你改项目 | **[OmniUI Skill](skills/omniui/SKILL.md)** · 开发时使用，不进入应用包 | [在其他项目使用](skills/README.md) |
+```bash
+npx --yes skills add xue160709/omni-ui --skill omniui --agent codex -y
+```
 
-例如，用户点选「写周报」，再说「把这个改到周五」。应用声明待办的稳定 ID、允许修改的字段和改期函数。SDK 记录指向并校验动作。需要模型时，AI Bridge 将本轮可操作的对象交给已有助手，收到提议后重新核对目标。等待期间选中了另一行，旧提议会被拦截。
+## 2. 新开一个 Codex 会话，告诉它你想做什么
 
-在支持项目 Skill 的编程助手中可输入 `$omniui 给现有待办列表接入改期，复用原有更新函数，验证切换目标时不会改错行。`
+把「打开设置」换成你应用里的真实操作，发送下面这段话。
+
+```text
+$omniui 请在当前项目完成 OmniUI 接入，先跑通语音指令「打开设置」。
+检查现有路由、组件和权限，复用已有操作，生成 llms.txt、公开界面目录和本地检索索引。
+按需安装和配置 SDK，保留原有点击路径。运行构建和测试，验证是否真的打开了目标页面。
+告诉我如何复现、哪些功能可以语音直达、哪些还不行及原因。区分文本模拟和真实语音测试。
+```
+
+[OmniUI Skill](skills/omniui/SKILL.md) 只在开发时使用。只需[生成界面目录](skills/omniui/references/discovery.md)时无需 SDK。需要执行操作时，应用仍负责权限检查、确认和业务逻辑。
+
+[其他编程助手与手动安装](skills/README.md#在其他项目使用) · [语音直达验收](docs/guides/interface-validation.zh-CN.md) · [手动接入 SDK](#手动接入-sdk)
 
 ## 已经有自己的 AI 助手？
 
@@ -61,9 +68,9 @@ stateDiagram-v2
 包版本：`0.4.0`。
 协议版本：`1.0`。
 
-[更新记录](CHANGELOG.md) · [从 0.1.0 升级](docs/release.md#upgrading-from-010)
+[更新记录](CHANGELOG.md) · [从 0.3.x 升级](docs/release.md#upgrading-from-03x)
 
-## 安装
+## 手动接入 SDK
 
 大多数 React 项目只需要：
 

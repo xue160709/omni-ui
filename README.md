@@ -1,24 +1,34 @@
 # OmniUI
 
-[Interface discovery without an SDK](skills/omniui/references/discovery.md) · [Local validation](docs/guides/interface-validation.zh-CN.md)
-
 [English](README.md) | [中文](README_CN.md)
 
-OmniUI lets existing React pages safely accept text, voice, and AI-assisted commands without replacing your UI kit or taking ownership of your business state.
+Let users say “Open settings” or select a task and say “Move this to Friday.” **Install the OmniUI Skill and let your coding agent handle integration and testing.** You can get started without choosing or installing an SDK.
 
-OmniUI does not own your business state. Your app owns actions and executors. The model never calls business code directly; it can only propose commands that are validated locally.
+## 1. Install the Skill in your project
 
-## Choose a starting point
+For Codex, run this command from your app’s root directory with Node.js 22 or later.
 
-| Goal | Entry point | Example |
-| --- | --- | --- |
-| Add commands to an existing UI | **OmniUI SDK** · [React](packages/react/) and [Core](packages/core/) | [Local rules without a model](examples/react-vite-minimal/) |
-| Connect an existing assistant | **OmniUI AI Bridge** · [Optional React subpath](packages/react/src/ai-bridge/) | [Proposals and confirmation](examples/react-ai-bridge/) |
-| Have a coding agent integrate OmniUI | **[OmniUI Skill](skills/omniui/SKILL.md)** · Development only, outside the app bundle | [Use in another project](skills/README.md) |
+```bash
+npx --yes skills add xue160709/omni-ui --skill omniui --agent codex -y
+```
 
-Select “Write report” and say “Move this to Friday.” Your app declares stable IDs, writable fields, and its existing update function. The SDK tracks the selection and checks the command. With AI Bridge, your assistant gets the current targets and proposes a change. If the user selects a different row while waiting, the stale proposal is blocked.
+## 2. Open a new Codex session and describe the task
 
-Try `$omniui Add rescheduling to my existing todo list. Reuse the update function and test switching rows mid-request.`
+Replace “Open settings” with an action in your app and send this prompt.
+
+```text
+$omniui Integrate OmniUI into this project. Start with the voice command “Open settings”.
+Inspect existing routes, components and permissions. Reuse existing actions.
+Generate llms.txt, the public interface directory and the local search index.
+Install and configure the SDK if needed. Keep the existing click path working.
+Build and test the app. Verify that the intended page actually opens.
+Report how to reproduce it, which targets voice can reach and why others are unavailable.
+Distinguish simulated text input from tests with real speech.
+```
+
+The [OmniUI Skill](skills/omniui/SKILL.md) runs only during development. [Interface discovery](skills/omniui/references/discovery.md) works without an SDK. Your app retains control of permissions, confirmations and business logic.
+
+[Other agents and manual Skill installation](skills/README.md#using-the-skill-elsewhere) · [Voice validation](docs/guides/interface-validation.zh-CN.md) · [Manual SDK setup](#manual-sdk-setup)
 
 ## Bring your own assistant
 
@@ -59,9 +69,9 @@ Current status: alpha.
 Package version: `0.4.0`.
 Protocol version: `1.0`.
 
-[Changelog](CHANGELOG.md) · [Upgrading from 0.1.0](docs/release.md#upgrading-from-010)
+[Changelog](CHANGELOG.md) · [Upgrading from 0.3.x](docs/release.md#upgrading-from-03x)
 
-## Installation
+## Manual SDK setup
 
 For most React apps:
 
